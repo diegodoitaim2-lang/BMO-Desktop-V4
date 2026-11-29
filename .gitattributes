@@ -1,0 +1,7 @@
+*.onnx filter=lfs diff=lfs merge=lfs -text
+*.bin filter=lfs diff=lfs merge=lfs -text
+runtime/ffmpeg/ffmpeg.exe filter=lfs diff=lfs merge=lfs -text
+runtime/whisper.cpp/Win32/Release/ggml-vulkan.dll filter=lfs diff=lfs merge=lfs -text
+# Modelos pequenos do wakeword ficam como arquivos normais (sem LFS).
+runtime/wakeword.onnx -filter -diff -merge
+runtime/wakeword-assets/*.onnx -filter -diff -merge
