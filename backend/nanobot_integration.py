@@ -73,6 +73,25 @@ def runtime_status() -> dict[str, Any]:
         }
 
 
+# Ferramentas do BMO entregues ao cerebro a cada (re)inicializacao.
+_bmo_tool_factories: list = []
+
+
+def add_bmo_tool(factory) -> None:
+    """Registra uma fabrica de ferramenta; aplica ja se o motor estiver pronto."""
+    _bmo_tool_factories.append(factory)
+    if _runtime is not None and _runtime_started:
+        _register_bmo_tools(_runtime)
+
+
+def _register_bmo_tools(runtime) -> None:
+    for factory in _bmo_tool_factories:
+        try:
+            runtime.registry.register(factory())
+        except Exception as e:
+            _log("bmo_tool_register_failed", error=str(e))
+
+
 def initialize_runtime() -> bool:
     """Tenta inicializar o NanobotRuntime. Retorna True se funcionou."""
     global _runtime, _runtime_initialized, _runtime_started, _runtime_error
@@ -125,6 +144,7 @@ def initialize_runtime() -> bool:
                 _runtime_initialized = True
                 _runtime_started = True
                 _runtime_error = ""
+                _register_bmo_tools(_runtime)
                 tools = _runtime.tool_names
                 _log("nanobot_integration_ok", tools_count=len(tools))
                 return True
@@ -321,6 +341,7 @@ def invalidate_runtime() -> None:
                     _runtime_initialized = True
                     _runtime_started = True
                     _runtime_error = ""
+                    _register_bmo_tools(_runtime)
                     _log("nanobot_integration_invalidated_ok")
                 else:
                     _runtime_initialized = False

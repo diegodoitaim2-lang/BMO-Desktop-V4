@@ -1339,106 +1339,6 @@ def profile_label(raw_label: str) -> str:
     return known.get(clean, clean[:1].upper() + clean[1:])
 
 
-def extract_profile_facts(message: str) -> list[tuple[str, str]]:
-    text = " ".join(str(message or "").strip().split())
-    if not text:
-        return []
-    stop = r"(?=\s+(?:e\s+)?(?:meu|minha|me chamo|eu me chamo|meu nome)|[,.!?;]|$)"
-    patterns = [
-        ("Nome", rf"\b(?:meu\s+nome\s+(?:e|\u00e9|\?)|me\s+chamo|eu\s+me\s+chamo|pode\s+me\s+chamar\s+de)\s+(.+?){stop}"),
-        ("Time favorito", rf"\bmeu\s+time\s+favorito\s+(?:e|\u00e9|\?)\s+(.+?){stop}"),
-        ("Jogo favorito", rf"\bmeu\s+jogo\s+favorito\s+(?:e|\u00e9|\?)\s+(.+?){stop}"),
-    ]
-    facts: list[tuple[str, str]] = []
-    seen: set[str] = set()
-    for label, pattern in patterns:
-        for match in re.finditer(pattern, text, re.I):
-            value = clean_profile_value(match.group(1))
-            key = folded(label)
-            if value and key not in seen:
-                facts.append((label, value))
-                seen.add(key)
-    generic_pattern = rf"\b(?:meu|minha)\s+([A-Za-z\u00c0-\u00ff0-9 _-]{{2,45}}?)\s+(?:e|\u00e9|\?)\s+(.+?){stop}"
-    for match in re.finditer(generic_pattern, text, re.I):
-        label = profile_label(match.group(1))
-        key = folded(label)
-        if key in seen or key in {"nome", "time favorito", "jogo favorito"}:
-            continue
-        value = clean_profile_value(match.group(2))
-        if value:
-            facts.append((label, value))
-            seen.add(key)
-    return facts
-
-
-def upsert_profile_file(path: Path, facts: list[tuple[str, str]]) -> None:
-    text = safe_read_text(path, "# Usuario\n\n")
-    lines = text.splitlines()
-    if not lines:
-        lines = ["# Usuario", ""]
-    heading = "## Perfil aprendido"
-    try:
-        heading_index = next(index for index, line in enumerate(lines) if line.strip().lower() == heading.lower())
-    except StopIteration:
-        if lines and lines[-1].strip():
-            lines.append("")
-        lines.append(heading)
-        heading_index = len(lines) - 1
-    section_end = len(lines)
-    for index in range(heading_index + 1, len(lines)):
-        if lines[index].startswith("## "):
-            section_end = index
-            break
-    for label, value in facts:
-        prefix = f"- {label}:"
-        replacement = f"- {label}: {value}"
-        replaced = False
-        for index in range(heading_index + 1, section_end):
-            if lines[index].strip().lower().startswith(prefix.lower()):
-                lines[index] = replacement
-                replaced = True
-                break
-        if not replaced:
-            lines.insert(section_end, replacement)
-            section_end += 1
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
-
-
-def remember_profile_from_message(message: str) -> dict[str, Any] | None:
-    facts = extract_profile_facts(message)
-    if not facts:
-        return None
-    with memory_lock:
-        for profile_path in (USER_MD, WORKSPACE_USER_MD):
-            upsert_profile_file(profile_path, facts)
-        MEMORY_MD.parent.mkdir(parents=True, exist_ok=True)
-        WORKSPACE_MEMORY_MD.parent.mkdir(parents=True, exist_ok=True)
-        if not MEMORY_MD.exists():
-            MEMORY_MD.write_text("# Memoria do BMO\n\n", encoding="utf-8")
-        if not WORKSPACE_MEMORY_MD.exists():
-            WORKSPACE_MEMORY_MD.write_text("# Memoria do BMO\n\n", encoding="utf-8")
-        note_lines = [
-            f"- {time.strftime('%Y-%m-%d %H:%M')}: Perfil atualizado: {label}: {value}\n"
-            for label, value in facts
-        ]
-        for memory_path in (MEMORY_MD, WORKSPACE_MEMORY_MD):
-            existing = safe_read_text(memory_path)
-            with memory_path.open("a", encoding="utf-8") as file:
-                for note in note_lines:
-                    signature = note.split(": Perfil atualizado: ", 1)[-1].strip()
-                    if signature not in existing[-6000:]:
-                        file.write(note)
-    labels = [
-        {"Nome": "seu nome", "Time favorito": "seu time favorito", "Jogo favorito": "seu jogo favorito"}.get(label, f"seu {label.lower()}")
-        for label, _value in facts
-    ]
-    return {
-        "facts": [{"label": label, "value": value} for label, value in facts],
-        "reply": f"Prontinho. Memorizei {join_pt(labels)}.",
-    }
-
-
 def asks_about_reminders(message: str) -> bool:
     lower = folded(message)
     return any(word in lower for word in ("lembrete", "lembrar", "remedio", "medicamento", "pressao"))
@@ -1513,26 +1413,6 @@ def text_for_speech(text: str) -> str:
     speech = re.sub(r"\s*\n+\s*", ". ", speech)
     speech = re.sub(r"\s{2,}", " ", speech)
     return speech.strip()
-
-
-def wants_current_news(message: str) -> bool:
-    lower = folded(message)
-    news_words = ("noticia", "noticias", "manchete", "manchetes", "jornal", "acontecendo")
-    current_words = ("hoje", "agora", "atual", "atuais", "ultima", "ultimas", "recente", "recentes")
-    return any(word in lower for word in news_words) and any(word in lower for word in current_words)
-
-
-def current_web_context(message: str) -> str:
-    if not wants_current_news(message):
-        return ""
-    query = f"principais noticias Brasil mundo hoje {time.strftime('%d/%m/%Y')}"
-    try:
-        result = nanobot_original_tool("web_search", {"query": query, "count": 6})
-        if result.get("ok") and result.get("result"):
-            return str(result["result"])[:6000]
-    except Exception as error:
-        log_event("current_web_context_failed", error=str(error))
-    return ""
 
 
 # ---------------------------------------------------------------------------
@@ -2735,179 +2615,6 @@ def open_folder(path: Path) -> dict[str, Any]:
     return {"ok": True, "path": str(path)}
 
 
-def create_file_from_message(message: str) -> dict[str, Any] | None:
-    match = re.search(r"(?:arquivo|file)\s+(?:chamado\s+)?([A-Za-z0-9_.-]+\.(?:txt|md|json|csv|html))", message, re.I)
-    if not match or not re.search(r"\b(crie|cria|criar|gere|gerar|salve|salvar)\b", message, re.I):
-        return None
-    name = match.group(1)
-    content_match = re.search(r"(?:com|contendo)\s+(?:o texto\s+)?(.+)$", message, re.I)
-    content = content_match.group(1).strip() if content_match else "Arquivo criado pelo BMO."
-    target_dir = DESKTOP_DIR if DESKTOP_DIR.exists() and re.search(r"\b(area de trabalho|desktop)\b", folded(message)) else REPORTS_DIR
-    path = target_dir / name
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-    return {"path": str(path), "name": path.name, "size": path.stat().st_size, "reply": f"Prontinho. Eu criei o arquivo: {path.name}"}
-
-
-TICTACTOE_TKINTER_CODE = """import tkinter as tk
-from tkinter import messagebox
-
-
-class TicTacToe:
-    def __init__(self, root):
-        self.root = root
-        self.root.title("Jogo da Velha")
-        self.current_player = "X"
-        self.board = [["" for _ in range(3)] for _ in range(3)]
-        self.buttons = []
-        self.status = tk.Label(root, text="Vez do jogador X", font=("Segoe UI", 12))
-        self.status.grid(row=0, column=0, columnspan=3, pady=(8, 4))
-        for row in range(3):
-            button_row = []
-            for col in range(3):
-                button = tk.Button(
-                    root,
-                    text="",
-                    font=("Segoe UI", 28, "bold"),
-                    width=4,
-                    height=2,
-                    command=lambda r=row, c=col: self.play(r, c),
-                )
-                button.grid(row=row + 1, column=col, padx=3, pady=3)
-                button_row.append(button)
-            self.buttons.append(button_row)
-        tk.Button(root, text="Reiniciar", command=self.reset).grid(row=4, column=0, columnspan=3, sticky="ew", padx=3, pady=8)
-
-    def play(self, row, col):
-        if self.board[row][col] or self.winner():
-            return
-        self.board[row][col] = self.current_player
-        self.buttons[row][col].config(text=self.current_player)
-        winner = self.winner()
-        if winner:
-            self.status.config(text=f"Jogador {winner} venceu!")
-            messagebox.showinfo("Fim de jogo", f"Jogador {winner} venceu!")
-            return
-        if all(self.board[r][c] for r in range(3) for c in range(3)):
-            self.status.config(text="Empate!")
-            messagebox.showinfo("Fim de jogo", "Empate!")
-            return
-        self.current_player = "O" if self.current_player == "X" else "X"
-        self.status.config(text=f"Vez do jogador {self.current_player}")
-
-    def winner(self):
-        lines = []
-        lines.extend(self.board)
-        lines.extend([[self.board[row][col] for row in range(3)] for col in range(3)])
-        lines.append([self.board[i][i] for i in range(3)])
-        lines.append([self.board[i][2 - i] for i in range(3)])
-        for line in lines:
-            if line[0] and line[0] == line[1] == line[2]:
-                return line[0]
-        return ""
-
-    def reset(self):
-        self.current_player = "X"
-        for row in range(3):
-            for col in range(3):
-                self.board[row][col] = ""
-                self.buttons[row][col].config(text="")
-        self.status.config(text="Vez do jogador X")
-
-
-if __name__ == "__main__":
-    window = tk.Tk()
-    TicTacToe(window)
-    window.mainloop()
-"""
-
-
-def launch_python_file(path: Path) -> dict[str, Any]:
-    python_cmd = shutil.which("pythonw") or shutil.which("pythonw.exe") or shutil.which("python") or sys.executable
-    startupinfo, creationflags = windows_process_options()
-    proc = subprocess.Popen(
-        [python_cmd, str(path)],
-        cwd=str(path.parent),
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        startupinfo=startupinfo,
-        creationflags=creationflags,
-    )
-    return {"ok": True, "path": str(path), "pid": proc.pid, "command": [python_cmd, str(path)]}
-
-
-def create_python_game_from_message(message: str) -> dict[str, Any] | None:
-    clean = folded(message)
-    if not re.search(r"\b(crie|cria|criar|gere|gerar)\b", clean):
-        return None
-    if "jogo da velha" not in clean or "python" not in clean:
-        return None
-    path = DESKTOP_DIR / "jogo_da_velha.py" if DESKTOP_DIR.exists() else RUNTIME_WORKSPACE / "jogo_da_velha.py"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(TICTACTOE_TKINTER_CODE, encoding="utf-8")
-    launched = launch_python_file(path)
-    log_event("local_python_game_created", path=str(path), pid=launched.get("pid"))
-    return {
-        "path": str(path),
-        "name": path.name,
-        "pid": launched.get("pid"),
-        "reply": f"Prontinho. Criei {path.name} e abri o jogo para voce.",
-    }
-
-
-def create_subagent_from_message(message: str) -> dict[str, Any] | None:
-    clean = folded(message)
-    if "subagente" not in clean or not re.search(r"\b(crie|cria|criar|gere|gerar)\b", clean):
-        return None
-    objective_match = re.search(r"\bpara\s+(.+)$", message, re.I)
-    objective = objective_match.group(1).strip() if objective_match else message.strip()
-    title = "Subagente de Pesquisa sobre IA" if re.search(r"\bia\b", clean) else f"Subagente: {objective[:48]}"
-    result = create_subagent_tool({"title": title, "objective": objective})
-    task = result.get("task") if isinstance(result, dict) else {}
-    log_event("local_subagent_created", title=title, id=(task or {}).get("id"))
-    subagent = dict(result) if isinstance(result, dict) else {"ok": False, "result": result}
-    if isinstance(task, dict) and task.get("id"):
-        subagent.setdefault("id", task.get("id"))
-        subagent.setdefault("status", task.get("status"))
-    # Determinar se ja foi concluido ou ainda esta rodando
-    status = (task or {}).get("status", "") or str(result.get("status", ""))
-    output_path = str(result.get("outputPath", "")) if isinstance(result, dict) else ""
-    summary = str(result.get("summary", "")) if isinstance(result, dict) else ""
-    if output_path and summary:
-        # Subagente ja concluiu (execucao s�ncrona pelo nanobot)
-        reply = f"Prontinho. Subagente concluiu: {summary}. Salvei o resultado em {output_path}."
-    elif status in {"concluido", "finished", "completed"} and summary:
-        reply = f"Prontinho. Subagente concluiu com sucesso: {summary}"
-    else:
-        reply = "Prontinho. Criei o subagente e ele ja esta trabalhando. Vou avisar quando o resultado chegar."
-    return {
-        "reply": reply,
-        "subagent": subagent,
-    }
-
-
-def create_reminder_from_message(message: str) -> dict[str, Any] | None:
-    if not re.search(r"\b(lembre|lembrar|lembra)\b", folded(message)):
-        return None
-    time_match = re.search(r"\b(?:daqui(?:\s+a)?|em)\s+(\d+)\s*(segundos?|seg|s|minutos?|mins?|min|m|horas?|h)\b", message, re.I)
-    if not time_match:
-        return None
-    amount = int(time_match.group(1))
-    unit = folded(time_match.group(2))
-    seconds = amount * 3600 if unit.startswith("h") else amount if unit.startswith(("s", "seg")) else amount * 60
-    text = re.sub(r"\b(?:daqui(?:\s+a)?|em)\s+\d+\s*(?:segundos?|seg|s|minutos?|mins?|min|m|horas?|h)\b", "", message, count=1, flags=re.I)
-    text = re.sub(r"(?i)\b(?:me\s+)?(?:lembre|lembra|lembrar)(?:-me)?\s+(?:de\s+)?", "", text, count=1).strip()
-    text = re.sub(r"(?i)\bpor\s+favor\b", "", text).strip(" .,!?:;-")
-    if not text:
-        text = "Lembrete"
-    due_at = int(time.time()) + max(1, seconds)
-    data = update_reminder({"action": "create", "text": text, "dueAt": due_at})
-    log_event("reminder_created_from_chat", text=text, dueAt=due_at)
-    when = datetime.fromtimestamp(due_at, SAO_PAULO_TZ).strftime("%H:%M")
-    return {"reply": f"Combinado. Eu vou te lembrar: {text}.", "reminder": data["items"][-1] if data.get("items") else None, "scheduledFor": when}
-
-
 def openapi_spec() -> dict[str, Any]:
     paths = {}
     for route in ALL_ROUTES:
@@ -3205,8 +2912,7 @@ class BmoHandler(BaseHTTPRequestHandler):
                         log_event("voice_chat_listen_failed", error=str(error))
                         self.send_json({"ok": False, "transcript": "", "reply": "", "error": str(error), "sessionId": session_id})
                         return
-                    reminder = create_reminder_from_message(transcript)
-                    reply = str(reminder["reply"]) if reminder else ask_nanobot(transcript, language, session_id)
+                    reply = ask_nanobot(transcript, language, session_id)
                     session = save_chat_turn(session_id, transcript, reply)
                     if payload.get("speak", True):
                         speak_text(reply, str(payload.get("voice") or ""))
@@ -3443,39 +3149,6 @@ class BmoHandler(BaseHTTPRequestHandler):
             context = attachment_context(attachments)
             if context:
                 model_message = f"{message}\n\n{context}"
-            profile_update = remember_profile_from_message(message)
-            if profile_update:
-                reply = str(profile_update["reply"])
-                session = save_chat_turn(session_id, message, reply, {"attachments": attachments} if attachments else None)
-                self.send_json({"reply": reply, "sessionId": session.get("id"), "memory": profile_update, "attachments": attachments})
-                return
-            reminder = create_reminder_from_message(message)
-            if reminder:
-                reply = str(reminder["reply"])
-                session = save_chat_turn(session_id, message, reply, {"attachments": attachments} if attachments else None)
-                self.send_json({"reply": reply, "sessionId": session.get("id"), "reminder": reminder.get("reminder"), "attachments": attachments})
-                return
-            created = create_file_from_message(message)
-            if created:
-                metadata = {"lastFilePath": created["path"], "lastFileName": created["name"]}
-                if attachments:
-                    metadata["attachments"] = attachments
-                session = save_chat_turn(session_id, message, created["reply"], metadata)
-                self.send_json({"reply": created["reply"], "sessionId": session.get("id"), "file": created, "attachments": attachments})
-                return
-            game = create_python_game_from_message(message)
-            if game:
-                metadata = {"lastFilePath": game["path"], "lastFileName": game["name"]}
-                if attachments:
-                    metadata["attachments"] = attachments
-                session = save_chat_turn(session_id, message, game["reply"], metadata)
-                self.send_json({"reply": game["reply"], "sessionId": session.get("id"), "file": game, "attachments": attachments})
-                return
-            subagent = create_subagent_from_message(message)
-            if subagent:
-                session = save_chat_turn(session_id, message, subagent["reply"], {"attachments": attachments} if attachments else None)
-                self.send_json({"reply": subagent["reply"], "sessionId": session.get("id"), "subagent": subagent.get("subagent"), "attachments": attachments})
-                return
             t_llm_start = time.perf_counter()
             reply = ask_nanobot(model_message, language, session_id)
             nanobot_integration.check_stream_cancelled()
@@ -3561,6 +3234,9 @@ def main() -> None:
     threading.Thread(target=cron_loop, name="BMO Cron", daemon=True).start()
     threading.Thread(target=reminder_loop, name="BMO Reminders", daemon=True).start()
     threading.Thread(target=wakeword_loop, name="BMO Wake Word", daemon=True).start()
+    # O cerebro usa o lembrete do BMO como ferramenta (fala e mostra na tela).
+    from backend.bmo_tools import BmoReminderTool
+    nanobot_integration.add_bmo_tool(lambda: BmoReminderTool(update_reminder, time.time))
     # Inicializa NanobotRuntime em background (nao bloqueia a inicializacao)
     def _init_nanobot():
         try:
