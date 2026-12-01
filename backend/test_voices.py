@@ -11,6 +11,7 @@ _temp = tempfile.TemporaryDirectory(prefix="bmo-voices-")
 os.environ["BMO_HOME"] = _temp.name
 sys.path.insert(0, str(ROOT / "backend"))
 import bmo_backend  # noqa: E402
+from backend import audio  # noqa: E402
 
 BIG = b"\0" * (1024 * 1024 + 1)
 
@@ -29,8 +30,8 @@ class Voices(unittest.TestCase):
         cls.bundled = Path(tempfile.mkdtemp(prefix="bmo-bundled-"))
         make_voice(cls.bundled, "pt_BR-faber-medium")
         make_voice(cls.bundled, "pt-BR-razo-medium")
-        bmo_backend.PIPER_ROOT = cls.bundled
-        bmo_backend.PIPER_MODEL = cls.bundled / "pt_BR-faber-medium.onnx"
+        audio.PIPER_ROOT = cls.bundled
+        audio.PIPER_MODEL = cls.bundled / "pt_BR-faber-medium.onnx"
         make_voice(bmo_backend.USER_VOICES_DIR, "en_US-amy-medium", language="en_US")
         make_voice(bmo_backend.USER_VOICES_DIR, "sem-config", with_config=False)
 
@@ -54,7 +55,7 @@ class Voices(unittest.TestCase):
         voice = self.by_file()["sem-config.onnx"]
         self.assertFalse(voice["ready"])
         self.assertIn(".onnx.json", voice["problem"])
-        self.assertEqual(bmo_backend.resolve_voice_model("sem-config.onnx"), bmo_backend.PIPER_MODEL)
+        self.assertEqual(bmo_backend.resolve_voice_model("sem-config.onnx"), audio.PIPER_MODEL)
 
     def test_user_voice_is_really_used(self):
         chosen = bmo_backend.resolve_voice_model("en_US-amy-medium.onnx")
@@ -63,7 +64,7 @@ class Voices(unittest.TestCase):
 
     def test_paths_are_rejected(self):
         for bad in ("../../segredo.onnx", "C:\\Windows\\x.onnx", "/etc/passwd"):
-            self.assertEqual(bmo_backend.resolve_voice_model(bad), bmo_backend.PIPER_MODEL)
+            self.assertEqual(bmo_backend.resolve_voice_model(bad), audio.PIPER_MODEL)
 
     def test_settings_point_voices_to_user_folder(self):
         paths = bmo_backend.current_settings()["paths"]
