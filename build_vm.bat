@@ -116,6 +116,7 @@ set BMO_PYI_OPTS=!BMO_PYI_OPTS! --hidden-import backend.audio
 set BMO_PYI_OPTS=!BMO_PYI_OPTS! --hidden-import backend.home_setup
 set BMO_PYI_OPTS=!BMO_PYI_OPTS! --hidden-import backend.history
 set BMO_PYI_OPTS=!BMO_PYI_OPTS! --hidden-import backend.reminders
+set BMO_PYI_OPTS=!BMO_PYI_OPTS! --hidden-import backend.settings
 set BMO_PYI_OPTS=!BMO_PYI_OPTS! --hidden-import chat_websocket
 set BMO_PYI_OPTS=!BMO_PYI_OPTS! --collect-submodules websockets
 set BMO_PYI_OPTS=!BMO_PYI_OPTS! --paths .
