@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import base64
 import json
-import logging
-import mimetypes
 import os
 import re
-import shutil
 import subprocess
 import sys
 import threading
@@ -20,7 +16,6 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -117,6 +112,7 @@ from backend.common import (  # noqa: F401
     folded,
     _chat_busy,
     _listen_cancel,
+    SAO_PAULO_TZ,
 )
 from backend.audio import (  # noqa: F401
     DEFAULT_WHISPER_CONFIG,
@@ -152,11 +148,6 @@ from backend.audio import (  # noqa: F401
 )
 from backend.bmo_texts import BMO_AGENTS_MD, BMO_HEARTBEAT_MD, BMO_IDENTITY_MD, DEFAULT_SOUL_MD, USER_VOICES_README
 
-try:
-    SAO_PAULO_TZ = ZoneInfo("America/Sao_Paulo")
-except Exception as error:
-    sys.stderr.write(f"BMO timezone fallback: {error}\n")
-    SAO_PAULO_TZ = datetime.now().astimezone().tzinfo
 
 PROVIDER_ENV_KEYS = {
     "openrouter": "OPENROUTER_API_KEY",
@@ -173,196 +164,48 @@ for spec in PROVIDERS:
 provider_key_lock = threading.Lock()
 active_provider_key_index: dict[str, int] = {}
 active_model_override: str | None = None
-reminders_lock = threading.Lock()
-memory_lock = threading.RLock()
-history_lock = threading.RLock()
-tasks_lock = threading.RLock()
-def copy_if_missing(source: Path, target: Path) -> None:
-    if target.exists() or not source.exists():
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if source.is_dir():
-        shutil.copytree(source, target, dirs_exist_ok=True)
-    else:
-        shutil.copy2(source, target)
-
-
-def write_text_if_missing(path: Path, content: str) -> None:
-    if path.exists():
-        return
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8")
-
-def soul_text_needs_default(text: str) -> bool:
-    normalized = " ".join(text.strip().lower().split())
-    if not normalized:
-        return True
-    if normalized in {"# alma do bmo", "# alma do bmo #"}:
-        return True
-    return len(normalized) < 200 or "voce e o bmo" not in normalized
-
-
-def bundled_soul_text() -> str:
-    for source in (ROOT / "SOUL.md", ROOT / "config" / "SOUL.md"):
-        try:
-            text = source.read_text(encoding="utf-8", errors="replace").strip()
-        except OSError:
-            continue
-        if text and not soul_text_needs_default(text):
-            return text + "\n"
-    return DEFAULT_SOUL_MD.strip() + "\n"
-
-
-def ensure_soul_file(path: Path) -> None:
-    text = ""
-    if path.exists():
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            text = ""
-    if soul_text_needs_default(text):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(bundled_soul_text(), encoding="utf-8")
-def merge_markdown_if_needed(source: Path, target: Path) -> None:
-    if not source.exists():
-        return
-    try:
-        source_text = source.read_text(encoding="utf-8", errors="replace").strip()
-        target_text = target.read_text(encoding="utf-8", errors="replace") if target.exists() else ""
-    except OSError:
-        return
-    if not source_text:
-        return
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if not target_text.strip():
-        target.write_text(source_text + "\n", encoding="utf-8")
-        return
-    existing = {line.strip() for line in target_text.splitlines() if line.strip()}
-    additions = []
-    for line in source_text.splitlines():
-        normalized = line.strip()
-        if normalized and normalized not in existing:
-            additions.append(line.rstrip())
-            existing.add(normalized)
-    if additions:
-        with target.open("a", encoding="utf-8") as file:
-            file.write("\n\n" + "\n".join(additions) + "\n")
-
-
-def dedupe_markdown_file(path: Path) -> None:
-    if not path.exists():
-        return
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return
-    seen: set[str] = set()
-    lines: list[str] = []
-    for line in text.splitlines():
-        normalized = line.strip()
-        if not normalized:
-            if lines and lines[-1] != "":
-                lines.append("")
-            continue
-        if normalized in seen:
-            continue
-        seen.add(normalized)
-        lines.append(line.rstrip())
-    cleaned = "\n".join(lines).strip() + "\n"
-    if cleaned != text:
-        path.write_text(cleaned, encoding="utf-8")
-
-
-def _ensure_nanobot_workspace_files() -> None:
-    """Cria os arquivos de contexto que o nanobot espera no workspace."""
-    templates_root = ROOT / "nanobot" / "templates"
-    workspace = RUNTIME_WORKSPACE
-    # AGENTS.md
-    agents_source = templates_root / "AGENTS.md"
-    agents_target = workspace / "AGENTS.md"
-    if not agents_target.exists():
-        if agents_source.exists():
-            shutil.copy2(agents_source, agents_target)
-        else:
-            agents_target.write_text(BMO_AGENTS_MD, encoding="utf-8")
-    # HEARTBEAT.md
-    heartbeat_source = templates_root / "HEARTBEAT.md"
-    heartbeat_target = workspace / "HEARTBEAT.md"
-    if not heartbeat_target.exists():
-        if heartbeat_source.exists():
-            shutil.copy2(heartbeat_source, heartbeat_target)
-        else:
-            heartbeat_target.write_text(BMO_HEARTBEAT_MD, encoding="utf-8")
-    # IDENTITY.md
-    identity_target = workspace / "IDENTITY.md"
-    if not identity_target.exists():
-        identity_target.write_text(BMO_IDENTITY_MD, encoding="utf-8")
-    # USER.md
-    write_text_if_missing(workspace / "USER.md", "# Usuario\n\n_Informacoes do usuario serao atualizadas aqui.\n")
-    # memory/MEMORY.md
-    (workspace / "memory").mkdir(parents=True, exist_ok=True)
-    write_text_if_missing(workspace / "memory" / "MEMORY.md", "# Memoria do BMO\n\n")
-    write_text_if_missing(workspace / "memory" / "history.jsonl", "")
-
-
-def ensure_bmo_home_layout() -> None:
-    if not APP_DATA_DIR.exists() and LEGACY_APP_DATA_DIR.exists():
-        shutil.copytree(LEGACY_APP_DATA_DIR, APP_DATA_DIR, dirs_exist_ok=True)
-    for path in (
-        MEMORY_DIR,
-        HISTORY_DIR,
-        RUNTIME_WORKSPACE,
-        WORKSPACE_MEMORY_DIR,
-        RUNTIME_WORKSPACE / "sessions",
-        RUNTIME_WORKSPACE / "memory",
-        SESSION_DIR,
-        LOG_DIR,
-        CONFIG_DIR,
-        VOICE_DIR,
-        USER_VOICES_DIR,
-        REMINDER_DIR,
-        UPLOADS_DIR,
-    ):
-        path.mkdir(parents=True, exist_ok=True)
-    copy_if_missing(APP_DATA_DIR / "memory.json", MEMORY_FILE)
-    copy_if_missing(APP_DATA_DIR / "MEMORY.md", MEMORY_MD)
-    copy_if_missing(APP_DATA_DIR / "history.json", HISTORY_FILE)
-    copy_if_missing(APP_DATA_DIR / "reminders.json", REMINDERS_FILE)
-    copy_if_missing(APP_DATA_DIR / "subagents.json", SUBAGENTS_FILE)
-    copy_if_missing(APP_DATA_DIR / "tasks.json", TASKS_FILE)
-    copy_if_missing(LEGACY_APP_DATA_DIR / "config" / "app_config.json", RUNTIME_APP_CONFIG)
-    copy_if_missing(LEGACY_APP_DATA_DIR / "config" / "nanobot_config.json", RUNTIME_CONFIG)
-    copy_if_missing(LEGACY_APP_DATA_DIR / "config" / "nanobot_runtime_config.json", NANOBOT_RUNTIME_CONFIG)
-    if not (CONFIG_DIR / "secrets.dpapi").exists():
-        copy_if_missing(LEGACY_APP_DATA_DIR / "config" / "secrets.env", CONFIG_DIR / "secrets.env")
-    copy_if_missing(LEGACY_APP_DATA_DIR / "voice", VOICE_DIR)
-    ensure_user_voices_readme()
-    copy_if_missing(LEGACY_APP_DATA_DIR / "workspace", RUNTIME_WORKSPACE)
-    ensure_soul_file(SOUL_MD)
-    copy_if_missing(ROOT / "nanobot" / "templates" / "USER.md", USER_MD)
-    ensure_soul_file(WORKSPACE_SOUL_MD)
-    copy_if_missing(USER_MD, WORKSPACE_USER_MD)
-    copy_if_missing(MEMORY_MD, WORKSPACE_MEMORY_MD)
-    write_text_if_missing(MEMORY_MD, "# Memoria do BMO\n\n")
-    write_text_if_missing(USER_MD, "# Usuario\n\n")
-    write_text_if_missing(WORKSPACE_MEMORY_MD, "# Memoria do BMO\n\n")
-    write_text_if_missing(WORKSPACE_USER_MD, "# Usuario\n\n")
-    write_text_if_missing(WORKSPACE_MEMORY_DIR / "history.jsonl", "")
-    # ------------------------------------------------------------------
-    # CORRECAO: gerar arquivos de workspace que o nanobot espera encontrar
-    # (AGENTS.md, IDENTITY.md, HEARTBEAT.md) para que a IA tenha contexto
-    # ------------------------------------------------------------------
-    _ensure_nanobot_workspace_files()
-    merge_markdown_if_needed(SOUL_MD, WORKSPACE_SOUL_MD)
-    merge_markdown_if_needed(WORKSPACE_SOUL_MD, SOUL_MD)
-    merge_markdown_if_needed(MEMORY_MD, WORKSPACE_MEMORY_MD)
-    merge_markdown_if_needed(WORKSPACE_MEMORY_MD, MEMORY_MD)
-    merge_markdown_if_needed(USER_MD, WORKSPACE_USER_MD)
-    merge_markdown_if_needed(WORKSPACE_USER_MD, USER_MD)
-    for markdown_file in (SOUL_MD, WORKSPACE_SOUL_MD, USER_MD, WORKSPACE_USER_MD, MEMORY_MD, WORKSPACE_MEMORY_MD):
-        dedupe_markdown_file(markdown_file)
-
-
+from backend.history import (  # noqa: F401
+    nanobot_original_memory,
+    nanobot_original_append_history,
+    memory_lock,
+    history_lock,
+    read_items,
+    write_items,
+    parse_memory_md_sections,
+    read_memories,
+    append_memory_note,
+    read_history,
+    write_history,
+    history_export_payload,
+    safe_upload_name,
+    decode_data_url,
+    process_chat_attachments,
+    attachment_context,
+    make_session_title,
+    save_chat_turn,
+)
+from backend.reminders import (  # noqa: F401
+    reminders_lock,
+    tasks_lock,
+    reminders_status,
+    update_reminder,
+    reminder_due_label,
+    fire_due_reminders_once,
+    reminder_loop,
+    tasks_status,
+    update_tasks,
+)
+from backend.home_setup import (  # noqa: F401
+    copy_if_missing,
+    write_text_if_missing,
+    soul_text_needs_default,
+    bundled_soul_text,
+    ensure_soul_file,
+    merge_markdown_if_needed,
+    dedupe_markdown_file,
+    _ensure_nanobot_workspace_files,
+    ensure_bmo_home_layout,
+)
 from migration_backup import prepare_upgrade_backup
 prepare_upgrade_backup(BMO_HOME)
 ensure_bmo_home_layout()
@@ -500,14 +343,6 @@ def nanobot_original_registry() -> dict[str, Any]:
 
 def nanobot_original_info(name: str) -> dict[str, Any]:
     return nanobot_integration.tool_info(name)
-
-
-def nanobot_original_memory() -> dict[str, Any]:
-    return nanobot_integration.memory_payload()
-
-
-def nanobot_original_append_history(text: str, session_key: str | None = None) -> dict[str, Any]:
-    return nanobot_integration.append_history(text, session_key=session_key)
 
 
 def current_settings() -> dict[str, Any]:
@@ -668,254 +503,6 @@ def system_status() -> dict[str, Any]:
             "channels": channels_status(),
         },
     }
-
-
-def read_items(path: Path) -> list[dict[str, Any]]:
-    data = load_json(path, {"items": []})
-    items = data.get("items", []) if isinstance(data, dict) else []
-    return [item for item in items if isinstance(item, dict)]
-
-
-def write_items(path: Path, items: list[dict[str, Any]]) -> None:
-    write_json(path, {"items": items})
-
-
-def parse_memory_md_sections(text: str) -> dict[str, Any]:
-    """Parse MEMORY.md into structured sections: facts, preferences, projects."""
-    result: dict[str, Any] = {
-        "facts": [],
-        "preferences": [],
-        "projects": [],
-        "other": [],
-    }
-    current_section = "other"
-    for line in text.splitlines():
-        line_stripped = line.strip()
-        lower = line_stripped.lower()
-        if lower.startswith("# "):
-            continue
-        if lower.startswith("## fato") or lower.startswith("## conhecimento"):
-            current_section = "facts"
-            continue
-        if lower.startswith("## preferencia") or lower.startswith("## gosto") or lower.startswith("## prefer"):
-            current_section = "preferences"
-            continue
-        if lower.startswith("## projet") or lower.startswith("## trabalho"):
-            current_section = "projects"
-            continue
-        if lower.startswith("## "):
-            current_section = "other"
-            continue
-        if line_stripped and not line_stripped.startswith("#"):
-            result[current_section].append(line_stripped)
-    return result
-
-
-def read_memories() -> list[dict[str, Any]]:
-    with memory_lock:
-        items = read_items(MEMORY_FILE)
-
-        # Dados do MEMORY.md real do Nanobot (workspace/memory/MEMORY.md)
-        nanobot_memory_text = ""
-        nanobot_sections: dict[str, Any] = {}
-        if WORKSPACE_MEMORY_MD.exists():
-            nanobot_memory_text = safe_read_text(WORKSPACE_MEMORY_MD)
-            nanobot_sections = parse_memory_md_sections(nanobot_memory_text)
-            items.append({
-                "id": "nanobot-memory-md",
-                "text": nanobot_memory_text[-3000:],
-                "source": "Nanobot MEMORY.md",
-                "sections": nanobot_sections,
-            })
-
-        # SOUL.md e USER.md do workspace do Nanobot
-        for key, path, label in [
-            ("nanobot-soul", WORKSPACE_SOUL_MD, "SOUL.md"),
-            ("nanobot-user", WORKSPACE_USER_MD, "USER.md"),
-        ]:
-            if path and path.exists():
-                content = safe_read_text(path)[-2000:]
-                items.append({"id": key, "text": content, "source": label})
-
-        # MEMORY.md do BMO (backup local)
-        if MEMORY_MD.exists():
-            bmo_md_text = safe_read_text(MEMORY_MD)[-2000:]
-            items.append({"id": "bmo-memory-md", "text": bmo_md_text, "source": "BMO MEMORY.md"})
-
-        return items
-
-
-def append_memory_note(user_text: str) -> None:
-    clean = " ".join(user_text.strip().split())
-    if not clean:
-        return
-    lower = clean.lower()
-    if not any(marker in lower for marker in ("meu ", "minha ", "lembre", "prefiro", "eu gosto", "objetivo", "projeto")) and len(clean) < 80:
-        return
-    with memory_lock:
-        MEMORY_MD.parent.mkdir(parents=True, exist_ok=True)
-        if not MEMORY_MD.exists():
-            MEMORY_MD.write_text("# Memoria do BMO\n\n", encoding="utf-8")
-        WORKSPACE_MEMORY_MD.parent.mkdir(parents=True, exist_ok=True)
-        if not WORKSPACE_MEMORY_MD.exists():
-            WORKSPACE_MEMORY_MD.write_text("# Memoria do BMO\n\n", encoding="utf-8")
-        note = f"- {time.strftime('%Y-%m-%d %H:%M')}: Usuario disse: {clean[:500]}\n"
-        with MEMORY_MD.open("a", encoding="utf-8") as file:
-            file.write(note)
-        with WORKSPACE_MEMORY_MD.open("a", encoding="utf-8") as file:
-            file.write(note)
-
-
-def read_history() -> list[dict[str, Any]]:
-    with history_lock:
-        data = load_json(HISTORY_FILE, {"sessions": []})
-        sessions = data.get("sessions", []) if isinstance(data, dict) else []
-        return sessions if isinstance(sessions, list) else []
-
-
-def write_history(sessions: list[dict[str, Any]]) -> None:
-    with history_lock:
-        write_json(HISTORY_FILE, {"sessions": sessions})
-
-
-def history_export_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    requested_format = str(payload.get("format") or "txt").lower()
-    export_format = requested_format if requested_format in {"txt", "json", "md"} else "txt"
-    session_id = str(payload.get("sessionId") or "").strip()
-    sessions = read_history()
-    selected = [session for session in sessions if session.get("id") == session_id] if session_id else sessions
-    date_label = datetime.now(SAO_PAULO_TZ).strftime("%Y-%m-%d")
-    filename = f"BMO_conversa_{date_label}.{export_format}"
-    if export_format == "json":
-        content = json.dumps({"sessions": selected}, ensure_ascii=False, indent=2, default=str)
-        mime = "application/json"
-    else:
-        parts: list[str] = []
-        for session in selected:
-            title = str(session.get("title") or "Conversa BMO")
-            created = session.get("createdAt") or session.get("updatedAt") or 0
-            when = datetime.fromtimestamp(int(created or time.time()), SAO_PAULO_TZ).strftime("%Y-%m-%d %H:%M")
-            if export_format == "md":
-                parts.append(f"# {title}\n\nCriada em: {when}\n")
-                for message in session.get("messages") or []:
-                    role = "Voce" if str(message.get("role")) == "user" else "BMO"
-                    parts.append(f"## {role}\n\n{str(message.get('text') or '').strip()}\n")
-            else:
-                parts.append(f"{title}\nCriada em: {when}\n")
-                for message in session.get("messages") or []:
-                    role = "Voce" if str(message.get("role")) == "user" else "BMO"
-                    parts.append(f"{role}: {str(message.get('text') or '').strip()}\n")
-        content = "\n".join(parts).strip() + ("\n" if parts else "")
-        mime = "text/markdown" if export_format == "md" else "text/plain"
-    return {"ok": True, "filename": filename, "format": export_format, "mime": mime, "content": content, "sessionCount": len(selected)}
-
-
-def safe_upload_name(name: str, fallback: str) -> str:
-    clean = Path(str(name or fallback)).name
-    clean = re.sub(r"[^A-Za-z0-9_. -]", "_", clean).strip(" .")
-    return clean or fallback
-
-
-def decode_data_url(value: str) -> tuple[str, bytes]:
-    header, encoded = value.split(",", 1)
-    media_type = "application/octet-stream"
-    if header.startswith("data:"):
-        media_type = header[5:].split(";", 1)[0] or media_type
-    return media_type, base64.b64decode(encoded)
-
-
-def process_chat_attachments(raw_attachments: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw_attachments, list):
-        return []
-    UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    processed: list[dict[str, Any]] = []
-    for index, item in enumerate(raw_attachments[:12]):
-        if not isinstance(item, dict):
-            continue
-        name = safe_upload_name(str(item.get("name") or ""), f"anexo_{index + 1}")
-        media_type = str(item.get("type") or mimetypes.guess_type(name)[0] or "application/octet-stream")
-        text_value = str(item.get("text") or "")
-        content = b""
-        try:
-            url = str(item.get("url") or "")
-            if url.startswith("data:") and "," in url:
-                detected_type, content = decode_data_url(url)
-                if not item.get("type"):
-                    media_type = detected_type
-            elif text_value:
-                content = text_value.encode("utf-8")
-                if media_type == "application/octet-stream":
-                    media_type = "text/plain"
-            else:
-                continue
-        except Exception as error:
-            log_event("attachment_decode_failed", name=name, error=str(error))
-            continue
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        target = UPLOADS_DIR / f"{stamp}_{uuid.uuid4().hex[:8]}_{name}"
-        target.write_bytes(content)
-        kind = "image" if media_type.startswith("image/") else "text" if media_type.startswith("text/") or target.suffix.lower() in {".txt", ".md", ".json", ".csv", ".py", ".html", ".css", ".js", ".ts"} else "file"
-        entry: dict[str, Any] = {
-            "name": name,
-            "type": media_type,
-            "kind": kind,
-            "size": len(content),
-            "path": str(target),
-        }
-        if kind == "text":
-            entry["text"] = content.decode("utf-8", errors="replace")[:4000]
-        processed.append(entry)
-    return processed
-
-
-def attachment_context(attachments: list[dict[str, Any]]) -> str:
-    if not attachments:
-        return ""
-    lines = ["Anexos recebidos e salvos:"]
-    for item in attachments:
-        line = f"- {item.get('name')} ({item.get('kind')}, {item.get('type')}, {item.get('size')} bytes) em {item.get('path')}"
-        if item.get("text"):
-            line += f"\n  Conteudo: {str(item.get('text'))[:1200]}"
-        elif item.get("kind") == "image":
-            line += "\n  Imagem salva localmente para referencia."
-        lines.append(line)
-    return "\n".join(lines)
-
-
-def make_session_title(text: str) -> str:
-    clean = " ".join(text.strip().split())
-    return "Nova conversa" if not clean else clean[:54] + ("..." if len(clean) > 54 else "")
-
-
-# ---------------------------------------------------------------------------
-# DEPRECATED: Motores de chat manuais antigos.
-# Nao sao mais usados pelo fluxo principal de chat.
-# O NanobotRuntime (via nanobot_integration.chat) e a unica via.
-# Mantidos apenas como referencia — nao chamar.
-# ---------------------------------------------------------------------------
-
-
-def save_chat_turn(session_id: str | None, user_text: str, reply_text: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
-    now = int(time.time())
-    with history_lock:
-        sessions = read_history()
-        selected = next((session for session in sessions if session.get("id") == session_id), None) if session_id else None
-        if selected is None:
-            selected = {"id": session_id or str(int(time.time() * 1000)), "title": make_session_title(user_text), "createdAt": now, "messages": []}
-            sessions.insert(0, selected)
-        selected["updatedAt"] = now
-        selected["preview"] = reply_text[:140]
-        if metadata:
-            selected.setdefault("metadata", {}).update(metadata)
-        selected.setdefault("messages", []).append({"role": "user", "text": user_text, "createdAt": now})
-        selected.setdefault("messages", []).append({"role": "bmo", "text": reply_text, "createdAt": now})
-        write_history(sessions)
-    append_memory_note(user_text)
-    try:
-        nanobot_original_append_history(f"USER: {user_text}\nBMO: {reply_text}", session_key=f"bmo_desktop:{selected['id']}")
-    except Exception as error:
-        log_event("nanobot_history_append_failed", error=str(error))
-    return selected
 
 
 def request_json(url: str, payload: dict[str, Any] | None = None, timeout: float = 6, headers: dict[str, str] | None = None) -> dict[str, Any]:
@@ -1094,101 +681,6 @@ def provider_test_result(payload: dict[str, Any] | None = None) -> dict[str, Any
     except Exception as error:
         log_event("provider_test_failed", provider=provider, model=model, error=str(error))
         return {"ok": False, "message": str(error)}
-
-
-def reminders_status(due_only: bool = False) -> dict[str, Any]:
-    with reminders_lock:
-        items = read_items(REMINDERS_FILE)
-    now = int(time.time())
-    if due_only:
-        items = [item for item in items if not item.get("completed") and not item.get("notified") and int(item.get("dueAt") or 0) <= now]
-    return {"items": items}
-
-
-def update_reminder(payload: dict[str, Any]) -> dict[str, Any]:
-    action = str(payload.get("action") or "create")
-    with reminders_lock:
-        items = read_items(REMINDERS_FILE)
-        if action == "create":
-            items.append({"id": uuid.uuid4().hex[:12], "text": str(payload.get("text") or "Lembrete"), "dueAt": int(payload.get("dueAt") or time.time() + 60), "createdAt": int(time.time()), "completed": False, "notified": False})
-        elif action == "notify":
-            for item in items:
-                if item.get("id") == payload.get("id"):
-                    item["notified"] = True
-        elif action == "complete":
-            for item in items:
-                if item.get("id") == payload.get("id"):
-                    item["completed"] = True
-        elif action == "snooze":
-            for item in items:
-                if item.get("id") == payload.get("id"):
-                    item["dueAt"] = int(time.time()) + int(payload.get("minutes") or 5) * 60
-                    item["notified"] = False
-                    item["backendFired"] = False
-                    item.pop("firedAt", None)
-        elif action == "delete":
-            items = [item for item in items if item.get("id") != payload.get("id")]
-        write_items(REMINDERS_FILE, items)
-        return {"items": items}
-
-
-def reminder_due_label(due_at: int) -> str:
-    return datetime.fromtimestamp(due_at, SAO_PAULO_TZ).isoformat()
-
-
-def fire_due_reminders_once() -> None:
-    fired: list[tuple[str, int]] = []
-    with reminders_lock:
-        items = read_items(REMINDERS_FILE)
-        now = int(time.time())
-        changed = False
-        for item in items:
-            due_at = int(item.get("dueAt") or 0)
-            if item.get("completed") or item.get("backendFired") or due_at > now:
-                continue
-            text = str(item.get("text") or "Lembrete")
-            item["backendFired"] = True
-            item["firedAt"] = now
-            changed = True
-            log_event("reminder_fired", text=text, scheduled_for=reminder_due_label(due_at))
-            fired.append((text, due_at))
-        if changed:
-            write_items(REMINDERS_FILE, items)
-    for text, _due_at in fired:
-        try:
-            speak_text(f"Ei. Lembrete: {text}")
-        except Exception as error:
-            log_event("reminder_voice_failed", text=text, error=str(error))
-
-
-def reminder_loop() -> None:
-    while True:
-        try:
-            fire_due_reminders_once()
-        except Exception as error:
-            log_event("reminder_loop_error", error=str(error))
-        time.sleep(1)
-
-
-def tasks_status() -> dict[str, Any]:
-    with tasks_lock:
-        return {"items": read_items(TASKS_FILE)}
-
-
-def update_tasks(payload: dict[str, Any]) -> dict[str, Any]:
-    with tasks_lock:
-        items = read_items(TASKS_FILE)
-        action = str(payload.get("action") or "create")
-        if action == "create":
-            items.append({"id": uuid.uuid4().hex[:10], "title": str(payload.get("text") or payload.get("title") or "Tarefa"), "status": "pendente", "createdAt": int(time.time())})
-        elif action == "delete":
-            items = [item for item in items if item.get("id") != payload.get("id")]
-        elif action == "complete":
-            for item in items:
-                if item.get("id") == payload.get("id"):
-                    item["status"] = "concluida"
-        write_items(TASKS_FILE, items)
-        return {"items": items}
 
 
 def nanobot_subagent_items() -> list[dict[str, Any]]:

@@ -10,8 +10,10 @@ import sys
 import threading
 import time
 import unicodedata
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from backend.paths import APP_CONFIG, LOG_DIR, NANOBOT_CONFIG, RUNTIME_APP_CONFIG, RUNTIME_CONFIG
 from backend.security import RedactingFormatter
@@ -124,3 +126,10 @@ def windows_process_options() -> tuple[Any, int]:
         startupinfo.wShowWindow = subprocess.SW_HIDE
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return startupinfo, creationflags
+
+
+try:
+    SAO_PAULO_TZ = ZoneInfo("America/Sao_Paulo")
+except Exception as error:
+    sys.stderr.write(f"BMO timezone fallback: {error}\n")
+    SAO_PAULO_TZ = datetime.now().astimezone().tzinfo
