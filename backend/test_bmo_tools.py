@@ -112,5 +112,15 @@ class BackDoorsAreClosed(unittest.TestCase):
         self.assertNotIn("task", result)
 
 
+class ScreenAndBackendAgree(unittest.TestCase):
+    def test_every_address_the_screen_calls_exists(self):
+        import re
+        called = set()
+        for file in (ROOT / "src").rglob("*.ts*"):
+            called |= set(re.findall(r"['`](/api/[a-zA-Z/_-]+)", file.read_text(encoding="utf-8")))
+        missing = sorted(route for route in called if route not in bmo_backend.ALL_ROUTES)
+        self.assertEqual(missing, [])
+
+
 if __name__ == "__main__":
     unittest.main()

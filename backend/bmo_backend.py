@@ -585,8 +585,8 @@ def open_folder(path: Path) -> dict[str, Any]:
 def openapi_spec() -> dict[str, Any]:
     paths = {}
     for route in ALL_ROUTES:
-        methods = ["get"] if route in GET_ROUTES else ["post"]
-        paths[route] = {methods[0]: {"summary": f"BMO {route}", "responses": {"200": {"description": "OK"}}}}
+        methods = [m for m, routes in (("get", GET_ROUTES), ("post", POST_ROUTES)) if route in routes]
+        paths[route] = {m: {"summary": f"BMO {route}", "responses": {"200": {"description": "OK"}}} for m in methods}
     return {"openapi": "3.0.0", "info": {"title": "BMO Nanobot API", "version": "1.0.0"}, "paths": paths}
 
 
@@ -595,6 +595,7 @@ GET_ROUTES = {
     "/api/subagents", "/api/tasks", "/api/microphones", "/api/memory", "/api/history", "/api/logs",
     "/api/tools", "/api/skills", "/api/channels", "/api/cron/list",
     "/api/tools/list", "/api/nanobot/tools", "/openapi.json", "/docs",
+    "/api/features", "/api/transport", "/api/workspace", "/api/tools/detail",
 }
 POST_ROUTES = {
     "/api/provider/models", "/api/provider/login",
@@ -602,6 +603,7 @@ POST_ROUTES = {
     "/api/settings", "/api/provider/test", "/api/memory", "/api/history", "/api/history/export", "/api/reminders",
     "/api/subagents", "/api/tasks", "/api/tools", "/api/skills", "/api/channels", "/api/open-folder",
     "/api/service/restart", "/api/cron/manage", "/api/tools/list",
+    "/api/features", "/api/listen/stop",
 }
 ALL_ROUTES = sorted(GET_ROUTES | POST_ROUTES)
 
