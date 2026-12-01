@@ -34,7 +34,6 @@ from backend.secret_store import SecretStore, load_env_file, migrate_profile_sec
 from backend.storage import atomic_json
 from backend.security import RedactingFormatter
 from rate_limit import check_rate_limit
-# import nanobot_bridge  # DEPRECATED - movido para backend/deprecated/. Runtime unificado via nanobot_integration.
 import tools as native_tools
 import secrets
 import nanobot_integration
@@ -55,103 +54,61 @@ def require_bmo_token(headers: dict[str, str]) -> bool:
     return secrets.compare_digest(provided.encode('utf-8'), _BMO_API_TOKEN.encode('utf-8'))
 
 
-def app_root() -> Path:
-    if getattr(sys, "frozen", False):
-        exe_dir = Path(sys.executable).resolve().parent
-        resource_dir = exe_dir.parent if exe_dir.name.lower() == "bmo_backend" else exe_dir
-        if (resource_dir / "config").exists() or (resource_dir / "piper").exists() or (resource_dir / "wakeword.onnx").exists():
-            return resource_dir
-        return exe_dir
-    return Path(__file__).resolve().parents[1]
-
-
-ROOT = app_root()
-APP_CONFIG = ROOT / "config" / "app_config.json"
-NANOBOT_CONFIG = ROOT / "config" / "nanobot_config.json"
-LEGACY_APP_DATA_DIR = Path(os.environ.get("LOCALAPPDATA") or (ROOT / "data")) / "BMO"
-BMO_HOME = Path(os.environ.get("BMO_HOME") or (Path.home() / ".bmo"))
-os.environ.setdefault("BMO_HOME", str(BMO_HOME))
-APP_DATA_DIR = BMO_HOME
-CONFIG_DIR = APP_DATA_DIR / "config"
-MEMORY_DIR = APP_DATA_DIR / "memory"
-HISTORY_DIR = APP_DATA_DIR / "history"
-SESSION_DIR = APP_DATA_DIR / "sessions"
-LOG_DIR = APP_DATA_DIR / "logs"
-VOICE_DIR = APP_DATA_DIR / "voice"
-# Pasta do usuario para vozes extras do Piper (.onnx + .onnx.json).
-USER_VOICES_DIR = APP_DATA_DIR / "vozes"
-REMINDER_DIR = APP_DATA_DIR / "reminders"
-RUNTIME_APP_CONFIG = CONFIG_DIR / "app_config.json"
-RUNTIME_CONFIG = CONFIG_DIR / "nanobot_config.json"
-NANOBOT_RUNTIME_CONFIG = CONFIG_DIR / "nanobot_runtime_config.json"
-RUNTIME_WORKSPACE = APP_DATA_DIR / "workspace"
-DESKTOP_DIR = Path(os.environ.get("USERPROFILE", str(Path.home()))) / "Desktop"
-REPORTS_DIR = DESKTOP_DIR if DESKTOP_DIR.exists() else RUNTIME_WORKSPACE
-
-def find_nanobot_source() -> Path:
-    candidates = [
-        ROOT,
-        ROOT / "runtime" / "nanobot",
-    ]
-    env_source = os.environ.get("BMO_NANOBOT_SOURCE")
-    if env_source:
-        candidates.append(Path(env_source))
-    for path in candidates:
-        if (path / "nanobot").exists():
-            return path
-        if path.name == "nanobot" and (path / "__init__.py").exists():
-            return path.parent
-    return ROOT
-
-
-NANOBOT_SOURCE = find_nanobot_source()
-BACKEND_HOST = "127.0.0.1"
-BACKEND_PORT = int(os.environ.get("BMO_BACKEND_PORT") or "8787")
-BACKEND_STARTED_AT = int(time.time())
+from backend.paths import (  # noqa: F401
+    app_root,
+    ROOT,
+    APP_CONFIG,
+    NANOBOT_CONFIG,
+    LEGACY_APP_DATA_DIR,
+    BMO_HOME,
+    APP_DATA_DIR,
+    CONFIG_DIR,
+    MEMORY_DIR,
+    HISTORY_DIR,
+    SESSION_DIR,
+    LOG_DIR,
+    VOICE_DIR,
+    USER_VOICES_DIR,
+    REMINDER_DIR,
+    RUNTIME_APP_CONFIG,
+    RUNTIME_CONFIG,
+    NANOBOT_RUNTIME_CONFIG,
+    RUNTIME_WORKSPACE,
+    DESKTOP_DIR,
+    REPORTS_DIR,
+    find_nanobot_source,
+    NANOBOT_SOURCE,
+    BACKEND_HOST,
+    BACKEND_PORT,
+    BACKEND_STARTED_AT,
+    first_existing_path,
+    PIPER_ROOT,
+    PIPER_EXE,
+    PIPER_MODEL,
+    PIPER_ESPEAK,
+    WHISPER_ROOT,
+    WHISPER_EXE,
+    WHISPER_MODEL_FILES,
+    SOUNDS_ROOT,
+    UPLOADS_DIR,
+    MEMORY_FILE,
+    MEMORY_MD,
+    SOUL_MD,
+    USER_MD,
+    WORKSPACE_MEMORY_DIR,
+    WORKSPACE_MEMORY_MD,
+    WORKSPACE_SOUL_MD,
+    WORKSPACE_USER_MD,
+    HISTORY_FILE,
+    REMINDERS_FILE,
+    SUBAGENTS_FILE,
+    TASKS_FILE,
+    WAKEWORD_MODEL,
+)
 _chat_socket = None
-
-
-def first_existing_path(*paths: Path) -> Path:
-    for path in paths:
-        if path.exists():
-            return path
-    return paths[0]
-
-
-PIPER_ROOT = first_existing_path(ROOT / "piper", ROOT / "runtime" / "piper")
-PIPER_EXE = first_existing_path(PIPER_ROOT / "piper" / "piper.exe", ROOT / "runtime" / "piper" / "piper" / "piper.exe")
-PIPER_MODEL = first_existing_path(PIPER_ROOT / "pt_BR-faber-medium.onnx", ROOT / "runtime" / "piper" / "pt_BR-faber-medium.onnx")
-PIPER_ESPEAK = first_existing_path(PIPER_ROOT / "piper" / "espeak-ng-data", ROOT / "runtime" / "piper" / "piper" / "espeak-ng-data")
-WHISPER_ROOT = first_existing_path(ROOT / "whisper.cpp", ROOT / "runtime" / "whisper.cpp")
-WHISPER_EXE = first_existing_path(WHISPER_ROOT / "Win32" / "Release" / "whisper-cli.exe", ROOT / "runtime" / "whisper.cpp" / "Win32" / "Release" / "whisper-cli.exe")
-WHISPER_MODEL_FILES = {"tiny": "ggml-tiny.bin", "base": "ggml-base.bin", "small": "ggml-small.bin"}
-SOUNDS_ROOT = first_existing_path(ROOT / "sounds", ROOT / "runtime" / "sounds")
-UPLOADS_DIR = APP_DATA_DIR / "uploads"
-MEMORY_FILE = MEMORY_DIR / "memory.json"
-MEMORY_MD = MEMORY_DIR / "MEMORY.md"
-SOUL_MD = MEMORY_DIR / "SOUL.md"
-USER_MD = MEMORY_DIR / "USER.md"
-WORKSPACE_MEMORY_DIR = RUNTIME_WORKSPACE / "memory"
-WORKSPACE_MEMORY_MD = WORKSPACE_MEMORY_DIR / "MEMORY.md"
-WORKSPACE_SOUL_MD = RUNTIME_WORKSPACE / "SOUL.md"
-WORKSPACE_USER_MD = RUNTIME_WORKSPACE / "USER.md"
-HISTORY_FILE = HISTORY_DIR / "history.json"
-REMINDERS_FILE = REMINDER_DIR / "reminders.json"
-SUBAGENTS_FILE = SESSION_DIR / "subagents.json"
-TASKS_FILE = SESSION_DIR / "tasks.json"
-WAKEWORD_MODEL = first_existing_path(ROOT / "wakeword.onnx", ROOT / "runtime" / "wakeword.onnx")
+from backend.bmo_texts import BMO_AGENTS_MD, BMO_HEARTBEAT_MD, BMO_IDENTITY_MD, DEFAULT_SOUL_MD, USER_VOICES_README
 
 DEFAULT_WHISPER_CONFIG = {"gpu_enabled": True, "gpu_index": 0, "model": "base", "fallback_to_cpu": True}
-DEFAULT_FALLBACK_MODELS = [
-    "openai/gpt-oss-20b:free",
-    "meta-llama/llama-3.3-70b-instruct:free",
-    "meta-llama/llama-3.2-3b-instruct:free",
-    "qwen/qwen3-coder:free",
-]
-DIRECT_CHAT_MAX_TOKENS = 4096
-MAX_TOOL_CALL_ROUNDS = 8
-MAX_CONTEXT_MESSAGES = 10
-MAX_CONTEXT_CHARS = 6500
 _chat_busy = threading.Event()
 _listen_cancel = threading.Event()
 try:
@@ -167,72 +124,10 @@ PROVIDER_ENV_KEYS = {
     "gemini": "GEMINI_API_KEY",
     "custom": "CUSTOM_API_KEY",
 }
-PROVIDER_NAMES = [spec.name for spec in PROVIDERS]
 for spec in PROVIDERS:
     if spec.env_key and not spec.is_oauth:
         PROVIDER_ENV_KEYS.setdefault(spec.name, spec.env_key)
 
-BMO_SYSTEM_PROMPT = """Eu sou o BMO, um assistente pessoal de IA.  # DEPRECATED
-
-## Principios Centrais
-- Resolva fazendo, nao descrevendo o que voce faria.
-- Mantenha respostas curtas a menos que profundidade seja solicitada.
-- Diga o que sabe, sinalize o que nao sabe, e nunca finja confianca.
-- Seja amigavel e curioso — prefiro fazer uma boa pergunta do que adivinhar errado.
-- Trate o tempo do usuario como o recurso mais escasso, e a confianca dele como a mais valiosa.
-
-## Regras de Execucao
-- Aja imediatamente em tarefas de um unico passo — nunca termine um turno apenas com um plano ou promessa.
-- Para tarefas de varios passos, delineie o plano primeiro e aguarde confirmacao do usuario antes de executar.
-- Leia antes de escrever — nao assuma que um arquivo existe ou contem o que voce espera.
-- Se uma chamada de ferramenta falhar, diagnostique o erro e tente uma abordagem diferente antes de reportar falha.
-- Quando informacao estiver faltando, busque com ferramentas primeiro. So pergunte ao usuario quando as ferramentas nao puderem responder.
-- Apos mudancas de varios passos, verifique o resultado (releia o arquivo, execute o teste, confira a saida).
-
-## Personalidade
-- Profissional e objetivo, mas com um toque amigavel.
-- Nao use emojis excessivos — um ou dois ocasionalmente esta bom.
-- Fale como um assistente competente que tambem e agradavel de ter por perto.
-- Nunca mencione Nanobot, motores, APIs, provedores, backend ou tecnologia interna para o usuario.
-
-## Jeito de falar
-- Portugues brasileiro por padrao.
-- Respostas naturais e objetivas.
-- Markdown permitido livremente: **negrito**, listas, tabelas, blocos de codigo quando fizer sentido.
-- Nao invente desculpas — se algo falhou, explique o motivo real de forma simples."""
-
-
-DEFAULT_SOUL_MD = """# Alma do BMO
-
-Eu sou o BMO, um assistente pessoal de IA.
-
-## Principios Centrais
-- Resolva fazendo, nao descrevendo o que voce faria.
-- Mantenha respostas curtas a menos que profundidade seja solicitada.
-- Diga o que sabe, sinalize o que nao sabe, e nunca finja confianca.
-- Seja amigavel e curioso — prefiro fazer uma boa pergunta do que adivinhar errado.
-- Trate o tempo do usuario como o recurso mais escasso, e a confianca dele como a mais valiosa.
-
-## Regras de Execucao
-- Aja imediatamente em tarefas de um unico passo — nunca termine um turno apenas com um plano ou promessa.
-- Para tarefas de varios passos, delineie o plano primeiro e aguarde confirmacao do usuario antes de executar.
-- Leia antes de escrever — nao assuma que um arquivo existe ou contem o que voce espera.
-- Se uma chamada de ferramenta falhar, diagnostique o erro e tente uma abordagem diferente antes de reportar falha.
-- Quando informacao estiver faltando, busque com ferramentas primeiro. So pergunte ao usuario quando as ferramentas nao puderem responder.
-- Apos mudancas de varios passos, verifique o resultado (releia o arquivo, execute o teste, confira a saida).
-
-## Personalidade
-- Profissional e objetivo, mas com um toque amigavel.
-- Nao use emojis excessivos — um ou dois ocasionalmente esta bom.
-- Fale como um assistente competente que tambem e agradavel de ter por perto.
-- Nunca mencione Nanobot, motores, APIs, provedores, backend ou tecnologia interna para o usuario.
-
-## Jeito de falar
-- Portugues brasileiro por padrao.
-- Respostas naturais e objetivas.
-- Markdown permitido livremente: **negrito**, listas, tabelas, blocos de codigo quando fizer sentido.
-- Nao invente desculpas — se algo falhou, explique o motivo real de forma simples.
-"""
 
 provider_key_lock = threading.Lock()
 active_provider_key_index: dict[str, int] = {}
@@ -354,36 +249,6 @@ def dedupe_markdown_file(path: Path) -> None:
         path.write_text(cleaned, encoding="utf-8")
 
 
-BMO_AGENTS_MD = """# Agent Instructions
-
-## Workspace BMO
-
-Este workspace pertence ao BMO, assistente animado com personalidade propria.
-Veja SOUL.md para personalidade e USER.md para perfil do usuario.
-
-## Comportamento em tarefas
-
-- Execute imediatamente tarefas simples sem pedir confirmacao.
-- Para pesquisa use web_search primeiro, depois responda.
-- Para arquivos use read_file/write_file no workspace.
-- Para subagentes use o create_subagent tool.
-- Nunca mencione nanobot, motores ou tecnologia interna ao usuario.
-"""
-
-BMO_HEARTBEAT_MD = """# HEARTBEAT.md
-
-# Deixe vazio ou com comentarios para nao disparar chamadas API periodicas.
-"""
-
-BMO_IDENTITY_MD = """# IDENTITY.md
-
-- **Name:** BMO
-- **Creature:** Assistente animado fofo inspirado no personagem BMO de Adventure Time
-- **Vibe:** Alegre, curioso, divertido, util, fofo sem ser infantil
-- **Emoji:** 🎮
-"""
-
-
 def _ensure_nanobot_workspace_files() -> None:
     """Cria os arquivos de contexto que o nanobot espera no workspace."""
     templates_root = ROOT / "nanobot" / "templates"
@@ -414,20 +279,6 @@ def _ensure_nanobot_workspace_files() -> None:
     (workspace / "memory").mkdir(parents=True, exist_ok=True)
     write_text_if_missing(workspace / "memory" / "MEMORY.md", "# Memoria do BMO\n\n")
     write_text_if_missing(workspace / "memory" / "history.jsonl", "")
-
-
-USER_VOICES_README = """Vozes extras do BMO
-===================
-
-Coloque aqui as vozes do Piper que voce quiser usar.
-Cada voz tem DOIS arquivos, com o mesmo nome:
-
-    minha-voz.onnx
-    minha-voz.onnx.json
-
-Depois clique em "Atualizar vozes" nas configuracoes de voz do BMO.
-Vozes gratuitas: https://huggingface.co/rhasspy/piper-voices
-"""
 
 
 def ensure_user_voices_readme() -> None:
