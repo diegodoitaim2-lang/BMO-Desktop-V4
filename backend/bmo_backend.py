@@ -707,19 +707,6 @@ def active_model() -> str:
     return str(defaults.get("model") or "nvidia/nemotron-3-ultra-550b-a55b:free")
 
 
-def configured_models() -> list[str]:
-    config = load_nanobot_config()
-    defaults = config.get("agents", {}).get("defaults", {})
-    primary = str(defaults.get("model") or "nvidia/nemotron-3-ultra-550b-a55b:free")
-    raw = defaults.get("fallbackModels") or defaults.get("fallback_models") or []
-    fallbacks = [str(item.get("model") if isinstance(item, dict) else item).strip() for item in raw if item]
-    result = []
-    for item in [primary, *fallbacks, *DEFAULT_FALLBACK_MODELS]:
-        if item and item not in result:
-            result.append(item)
-    return result
-
-
 def tool_context() -> native_tools.ToolContext:
     env = {}
     if not getattr(sys, "frozen", False):
@@ -1268,31 +1255,6 @@ def make_session_title(text: str) -> str:
     return "Nova conversa" if not clean else clean[:54] + ("..." if len(clean) > 54 else "")
 
 
-def session_by_id(session_id: str | None) -> dict[str, Any] | None:
-    if not session_id:
-        return None
-    return next((session for session in read_history() if session.get("id") == session_id), None)
-
-
-def recent_context_messages(session_id: str | None) -> list[dict[str, str]]:
-    session = session_by_id(session_id)
-    if not session:
-        return []
-    selected = []
-    total = 0
-    for item in reversed(session.get("messages") or []):
-        text = str(item.get("text") or "").strip()[:2500]
-        if not text or total + len(text) > MAX_CONTEXT_CHARS:
-            break
-        role = "assistant" if str(item.get("role")) in {"bmo", "assistant"} else "user"
-        selected.append({"role": role, "content": text})
-        total += len(text)
-        if len(selected) >= MAX_CONTEXT_MESSAGES:
-            break
-    selected.reverse()
-    return selected
-
-
 def clean_bmo_reply(text: str) -> str:
     clean = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     clean = re.sub(r"```[A-Za-z0-9_-]*\n(.*?)```", lambda m: m.group(1).strip(), clean, flags=re.S)
@@ -1311,98 +1273,6 @@ def clean_bmo_reply(text: str) -> str:
 def folded(text: str) -> str:
     normalized = unicodedata.normalize("NFKD", str(text or "").lower())
     return "".join(char for char in normalized if not unicodedata.combining(char))
-
-
-def join_pt(items: list[str]) -> str:
-    clean = [item for item in items if item]
-    if not clean:
-        return ""
-    if len(clean) == 1:
-        return clean[0]
-    return ", ".join(clean[:-1]) + " e " + clean[-1]
-
-
-def clean_profile_value(value: str) -> str:
-    clean = re.sub(r"\s+", " ", str(value or "")).strip(" \t\r\n.,!?;:-")
-    clean = re.sub(r"(?i)\bpor\s+favor\b", "", clean).strip(" \t\r\n.,!?;:-")
-    clean = re.sub(r"(?i)^(o|a|os|as|um|uma|uns|umas)\s+", "", clean).strip()
-    return clean[:120]
-
-
-def profile_label(raw_label: str) -> str:
-    clean = re.sub(r"\s+", " ", folded(raw_label)).strip(" .,:;")
-    known = {
-        "nome": "Nome",
-        "time favorito": "Time favorito",
-        "jogo favorito": "Jogo favorito",
-    }
-    return known.get(clean, clean[:1].upper() + clean[1:])
-
-
-def asks_about_reminders(message: str) -> bool:
-    lower = folded(message)
-    return any(word in lower for word in ("lembrete", "lembrar", "remedio", "medicamento", "pressao"))
-
-
-def remove_unrequested_reminders(reply: str, user_message: str) -> str:
-    if asks_about_reminders(user_message):
-        return reply
-    blocks = re.split(r"\n\s*\n", reply)
-    filtered = []
-    for block in blocks:
-        block_folded = folded(block)
-        if any(word in block_folded for word in ("lembrete", "vou avisar", "medicamento", "remedio")):
-            continue
-        filtered.append(block)
-    return "\n\n".join(filtered).strip() or reply
-
-
-def summarize_file_creation_reply(text: str, user_message: str) -> str:
-    """Se a mensagem pede criar arquivo e a resposta contem codigo longo, encurta."""
-    if not re.search(r"\b(crie|cria|criar|gere|gerar|salve|salvar|faca|fazer|criar um|criar uma|substitua|crie um arquivo|crie uma)", folded(user_message)):
-        return text
-    # Se a resposta ja e curta, nao mexe
-    if len(text) < 600:
-        return text
-    # Procurar nome de arquivo na mensagem
-    name_match = re.search(r"([A-Za-z0-9_.-]+\.(?:py|txt|md|html|js|ts|jsx|tsx|css|json|csv))", user_message, re.I)
-    if not name_match:
-        # Ver se tem palavra-chave sobre criacao
-        if not re.search(r"\b(codigo|criar|arquivo|programa|aplicativo|app|script|calcular)", user_message, re.I):
-            return text
-    # Encurtar — pegar so primeira linha se for longa
-    lines = [l for l in text.split("\n") if l.strip()]
-    for i, line in enumerate(lines):
-        line_stripped = line.strip()
-        # Se tem bloco de codigo, encurtar
-        if line_stripped.startswith("```"):
-            # Se o usuario pediu para mostrar codigo, mantem
-            if "mostre o codigo" in user_message.lower() or "mostrar o codigo" in user_message.lower():
-                return text
-            # Extrair nome do arquivo da resposta
-            name_hint = ""
-            for prev_line in lines[:i]:
-                m = re.search(r"([A-Za-z0-9_.-]+\\.(?:py|txt|md|html|js|ts|jsx|tsx|css|json|csv|html))", prev_line)
-                if m:
-                    name_hint = m.group(1)
-                    break
-            if name_hint:
-                short = f"Criei {name_hint} no workspace."
-            else:
-                # Pega primeira linha significativa
-                short_lines = [l for l in lines if l.strip() and not l.strip().startswith("```")]
-                short = short_lines[0] if short_lines else "Criei o arquivo no workspace."
-                short = short[:200]
-            # Oferecer opcao de ler
-            if "posso" not in short.lower() and "quer" not in short.lower():
-                short += " Se quiser ver o codigo, e so pedir."
-            return short
-    return text
-
-
-def finalize_bmo_reply(text: str, user_message: str) -> str:
-    text = remove_unrequested_reminders(clean_bmo_reply(text), user_message)
-    return summarize_file_creation_reply(text, user_message)
 
 
 def text_for_speech(text: str) -> str:
@@ -1505,196 +1375,6 @@ def ensure_runtime_config() -> Path:
     return NANOBOT_RUNTIME_CONFIG
 
 
-def bmo_compat_tool_definitions() -> list[dict[str, Any]]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": "create_file",
-                "description": "Cria ou substitui um arquivo real no workspace do BMO ou na area de trabalho do usuario.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "path": {"type": "string", "description": "Nome ou caminho do arquivo. Exemplo: teste.txt ou jogo_da_velha.py."},
-                        "content": {"type": "string", "description": "Conteudo completo que sera gravado no arquivo."},
-                        "location": {"type": "string", "enum": ["workspace", "desktop"], "description": "Use desktop quando o usuario pedir area de trabalho."},
-                        "overwrite": {"type": "boolean", "description": "Se true, substitui arquivo existente."},
-                    },
-                    "required": ["path", "content"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "shell_exec",
-                "description": "Executa comando permitido no workspace do BMO. Use para rodar arquivos Python criados.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "command": {"type": "string", "description": "Comando permitido, como python jogo_da_velha.py."},
-                        "cwd": {"type": "string", "description": "Pasta relativa ao workspace. Deixe vazio para a raiz do workspace."},
-                        "timeout": {"type": "integer", "minimum": 1, "maximum": 120},
-                        "background": {"type": "boolean", "description": "Use true para abrir jogos ou apps sem bloquear a conversa."},
-                    },
-                    "required": ["command"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-        {
-            "type": "function",
-            "function": {
-                "name": "create_subagent",
-                "description": "Cria um subagente/tarefa delegada que aparece na lista de subagentes do BMO.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "title": {"type": "string", "description": "Titulo curto do subagente."},
-                        "objective": {"type": "string", "description": "Objetivo completo do subagente."},
-                        "command": {"type": "string", "description": "Comando opcional para executar em background."},
-                    },
-                    "required": ["objective"],
-                    "additionalProperties": False,
-                },
-            },
-        },
-    ]
-
-
-def llm_tool_definitions() -> list[dict[str, Any]]:
-    payload = nanobot_original_registry()
-    definitions = [item for item in payload.get("definitions", []) if isinstance(item, dict)]
-    seen = set()
-    result = []
-    for definition in [*definitions, *bmo_compat_tool_definitions()]:
-        fn = definition.get("function") if isinstance(definition, dict) else None
-        name = str((fn or {}).get("name") or "")
-        if not name or name in seen:
-            continue
-        seen.add(name)
-        result.append(definition)
-    return result
-
-
-def parse_tool_arguments(raw: Any) -> dict[str, Any]:
-    if isinstance(raw, dict):
-        return raw
-    if not isinstance(raw, str) or not raw.strip():
-        return {}
-    try:
-        parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
-    except Exception as error:
-        log_event("tool_arguments_parse_failed", error=str(error), raw=str(raw)[:500])
-        return {}
-
-
-def tool_result_content(result: Any) -> str:
-    text = json.dumps(result, ensure_ascii=False, default=str)
-    if len(text) > 16000:
-        return text[:16000] + "... [resultado truncado]"
-    return text
-
-
-def create_file_tool(params: dict[str, Any]) -> dict[str, Any]:  # DEPRECATED
-    location = str(params.get("location") or "workspace").lower()
-    raw_path = str(params.get("path") or "").strip()
-    if not raw_path:
-        raise RuntimeError("path e obrigatorio.")
-    content = str(params.get("content") or "")
-    overwrite = bool(params.get("overwrite", True))
-    if location == "desktop":
-        target = DESKTOP_DIR / Path(raw_path).name
-        if target.exists() and not overwrite:
-            raise RuntimeError("Arquivo ja existe e overwrite=false.")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8", newline="")
-        return {"ok": True, "path": str(target), "location": "desktop", "size": target.stat().st_size}
-    result = native_tools.write_file(tool_context(), raw_path, content, append=False, overwrite=overwrite)
-    result["location"] = "workspace"
-    return result
-
-
-def normalize_python_script_args(args: list[str], workdir: Path) -> list[str]:
-    normalized = list(args)
-    for index, value in enumerate(normalized[1:], start=1):
-        clean = str(value).strip('"')
-        if not clean.lower().endswith(".py"):
-            continue
-        script_path = Path(clean)
-        if script_path.is_absolute():
-            continue
-        candidates = [workdir / script_path, RUNTIME_WORKSPACE / script_path, DESKTOP_DIR / script_path.name]
-        selected = next((candidate for candidate in candidates if candidate.exists()), None)
-        if selected:
-            normalized[index] = str(selected)
-    return normalized
-
-
-def shell_exec_tool(params: dict[str, Any]) -> dict[str, Any]:  # DEPRECATED
-    ctx = tool_context()
-    command_text = str(params.get("command") or "")
-    user_message = folded(str(params.get("_user_message") or ""))
-    background = bool(params.get("background"))
-    args = native_tools._split_command(command_text)  # type: ignore[attr-defined]
-    if not args:
-        raise RuntimeError("Comando vazio.")
-    workdir = native_tools.resolve_workspace_path(ctx, str(params.get("cwd") or ""), must_exist=True)
-    args = normalize_python_script_args(args, workdir)
-    if not background and re.search(r"\.py(?:\s|$|\"|')", command_text, re.I) and re.search(r"\b(abrir|abre|jogo|game|interface|janela)\b", user_message):
-        background = True
-    if not background:
-        return native_tools.shell_exec(
-            ctx,
-            args,
-            str(workdir),
-            int(params.get("timeout") or 30),
-        )
-    executable = Path(args[0].strip('"')).name.lower()
-    if executable not in native_tools.ALLOWED_COMMANDS:
-        raise RuntimeError(f"Comando nao permitido pelo sandbox: {executable}")
-    if executable in {"python", "python.exe", "py", "py.exe"} and any(str(part).lower().endswith(".py") for part in args[1:]):
-        pythonw = shutil.which("pythonw") or shutil.which("pythonw.exe")
-        if pythonw:
-            args[0] = pythonw
-    startupinfo, creationflags = windows_process_options()
-    proc = subprocess.Popen(
-        args,
-        cwd=str(workdir),
-        env={**os.environ, **ctx.env},
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        stdin=subprocess.DEVNULL,
-        startupinfo=startupinfo,
-        creationflags=creationflags,
-    )
-    return {"ok": True, "pid": proc.pid, "cwd": str(workdir), "command": args, "background": True}
-
-
-def subagent_search_query(objective: str) -> str:
-    """Extrai apenas a consulta de busca do objetivo, removendo instrucoes operacionais."""
-    clean = re.sub(r"\s+", " ", str(objective or "")).strip(" .")
-    # Remove instrucoes operacionais
-    clean = re.sub(r"(?i)\bpor\s+favor\b", "", clean).strip(" .")
-    clean = re.sub(r"(?i)^(crie|cria|criar|gere|gerar)\s+(um\s+|uma\s+)?subagente\s+(de\s+|para\s+)?", "", clean).strip()
-    clean = re.sub(r"(?i)^para\s+", "", clean).strip()
-    clean = re.sub(r"(?i)^(pesquisar|pesquise|buscar|busque|procurar|procure|analisar|analise|levantar|levante|coletar|colete)\s+(sobre\s+)?", "", clean).strip()
-    # Remove comandos de operacao (salve, crie arquivo, etc)
-    clean = re.sub(r"(?i)\b(salve|salvar|armazene|armazenar|escreva|escrever|crie|criar|gere|gerar|monte|montar|fa[çc]a|fazer|grave|gravar|liste|listar|compile|compilar)\s+(em\s+|no\s+|na\s+|um\s+|uma\s+)?(arquivo|relat[oó]rio|resumo|lista|tabela|md|json|csv|txt|docx|xlsx|pdf|markdown|arquivo\.md|arquivo\.txt|arquivo\.json|.md|.txt|.json)\b", "", clean).strip()
-    clean = re.sub(r"(?i)\be\s+(salve|armazene|crie|escreva|monte|fa[çc]a|gere|grave|liste|compile)\b.*$", "", clean).strip()
-    clean = re.sub(r"(?i)\bcom\s+(os\s+|as\s+|o\s+|a\s+)?(resultados|fontes|links|dados|informa[çc][õo]es|itens|texto|cita[çc][õo]es|refer[eê]ncias|urls)\b.*$", "", clean).strip()
-    clean = re.sub(r"(?i)\sem\s+(formato|formato\s+de|arquivo|modo)\s+\w+\s*$", "", clean).strip()
-    clean = re.sub(r"(?i)\bsalve\s+em\s+.*$", "", clean).strip()
-    clean = re.sub(r"(?i)\bcrie\s+um\s+arquivo\s+.*$", "", clean).strip()
-    # Remove frases como "sobre", "a respeito de" no inicio
-    clean = re.sub(r"(?i)^(sobre|a\s+respeito\s+de|acerca\s+de|referente\s+a)\s+", "", clean).strip()
-    # Limpa trailing prepositions and conjunctions
-    clean = re.sub(r"\s+(e|ou|mas|por|para|em|no|na|nos|nas|de|do|da|dos|das|com|sem|sobre)\s*$", "", clean).strip()
-    return clean[:240] or "pesquisa solicitada pelo usuario"
-
-
 def normalized_search_items(payload: Any) -> tuple[list[dict[str, str]], str]:
     items: list[dict[str, str]] = []
     raw_text = ""
@@ -1726,193 +1406,6 @@ def normalized_search_items(payload: Any) -> tuple[list[dict[str, str]], str]:
             deduped.append(item)
             seen.add(key)
     return deduped[:10], raw_text
-
-
-def format_subagent_report(
-    title: str,
-    objective: str,
-    query: str,
-    items: list[dict[str, str]],
-    raw_text: str,
-) -> str:
-    timestamp = datetime.now(SAO_PAULO_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
-    lines = [
-        "# Resultado do subagente",
-        "",
-        f"Titulo: {title}",
-        f"Objetivo: {objective}",
-        f"Consulta usada: {query}",
-        f"Concluido em: {timestamp}",
-        "",
-        "## Resultados",
-        "",
-    ]
-    if items:
-        for index, item in enumerate(items, start=1):
-            lines.append(f"{index}. {item.get('title') or 'Resultado sem titulo'}")
-            if item.get("url"):
-                lines.append(f"   Fonte: {item['url']}")
-            if item.get("snippet"):
-                lines.append(f"   Resumo: {item['snippet']}")
-            lines.append("")
-    elif raw_text:
-        lines.append(raw_text[:12000])
-        lines.append("")
-    else:
-        lines.append("Nenhum resultado foi retornado pelas ferramentas de pesquisa.")
-        lines.append("")
-    lines.append("## Observacao")
-    lines.append("")
-    lines.append("O subagente registrou fontes e resultados encontrados pelas ferramentas disponiveis no momento da execucao.")
-    return "\n".join(lines).strip() + "\n"
-
-
-def subagent_summary(query: str, items: list[dict[str, str]], raw_text: str) -> str:
-    if items:
-        titles = [item.get("title", "").strip() for item in items[:3] if item.get("title")]
-        if titles:
-            return f"Pesquisa concluida para '{query}'. Principais resultados: {join_pt(titles)}."
-        return f"Pesquisa concluida para '{query}' com {len(items)} resultado(s)."
-    if raw_text:
-        first_line = next((line.strip() for line in raw_text.splitlines() if line.strip()), "")
-        return f"Pesquisa concluida para '{query}'. {first_line[:180]}"
-    return f"Pesquisa concluida para '{query}', mas nenhuma fonte foi retornada."
-
-
-def _parallel_search(query: str, ctx: native_tools.ToolContext) -> tuple[list[dict[str, str]], str]:
-    """Executa buscas em paralelo (Nanobot + nativa) e retorna itens combinados."""
-    all_items: list[dict[str, str]] = []
-    raw_text = ""
-    results = [None]
-
-    def _search_nanobot():
-        nonlocal results
-        try:
-            original = nanobot_original_tool("web_search", {"query": query, "count": 10})
-            items, raw = normalized_search_items(original)
-            results = [items, raw]
-        except Exception as error:
-            log_event("subagent_nanobot_search_failed", query=query, error=str(error))
-            results = [None, None]
-
-    def _search_native():
-        nonlocal results
-        try:
-            native_result = native_tools.web_search(ctx, query, 10)
-            items, raw = normalized_search_items(native_result)
-            results = [items, raw]
-        except Exception as error:
-            log_event("subagent_native_search_failed", query=query, error=str(error))
-            results = [None, None]
-
-    threads = []
-    for target in (_search_nanobot, _search_native):
-        t = threading.Thread(target=target, daemon=True)
-        t.start()
-        threads.append(t)
-    for t in threads:
-        t.join(timeout=30)
-    return all_items, raw_text
-
-
-def run_research_subagent(
-    ctx: native_tools.ToolContext,
-    task_id: str,
-    output_file: Path,
-    update: Any,
-    title: str,
-    objective: str,
-) -> dict[str, Any]:
-    query = subagent_search_query(objective)
-    update(progress=25)
-    all_items, raw_text = _parallel_search(query, ctx)
-    all_items, _unused = normalized_search_items({"results": all_items})
-    if not all_items and not raw_text:
-        raise RuntimeError("Nenhuma ferramenta de pesquisa retornou resultado para o subagente.")
-    update(progress=82)
-    report = format_subagent_report(title, objective, query, all_items, raw_text)
-    output_file.write_text(report, encoding="utf-8")
-    summary = subagent_summary(query, all_items, raw_text)
-    log_event("subagent_completed", id=task_id, title=title, query=query, output=str(output_file), results=len(all_items))
-    return {
-        "ok": True,
-        "message": "Subagente concluiu a tarefa.",
-        "summary": summary,
-        "outputPath": str(output_file),
-        "query": query,
-        "results": len(all_items),
-    }
-
-
-def make_subagent_runner(title: str, objective: str) -> Any:
-    def runner(ctx: native_tools.ToolContext, task_id: str, output_file: Path, update: Any) -> dict[str, Any]:
-        return run_research_subagent(ctx, task_id, output_file, update, title, objective)
-
-    return runner
-
-
-def create_subagent_tool(params: dict[str, Any]) -> dict[str, Any]:  # DEPRECATED
-    objective = str(params.get("objective") or params.get("task") or params.get("prompt") or params.get("title") or "Pesquisa do BMO").strip()
-    title = str(params.get("title") or params.get("label") or objective or "Subagente BMO").strip()
-    command = str(params.get("command") or "").strip()
-    # ------------------------------------------------------------------
-    # CORRECAO: usa o nanobot_bridge para criar um subagente real que
-    # roda via AgentLoop do nanobot em thread separada.
-    # ------------------------------------------------------------------
-    try:
-        nanobot_config_path = ensure_runtime_config()
-        spawn_result = nanobot_integration.spawn_subagent(task=objective, label=title)
-        if spawn_result.get("ok"):
-            log_event("subagent_spawned_via_integration", title=title, id=spawn_result.get("id"))
-            return spawn_result
-    except Exception as error:
-        log_event("subagent_nanobot_spawn_failed", title=title, error=str(error))
-    # Fallback: runner nativo de pesquisa
-    payload: dict[str, Any] = {"title": title, "objective": objective, "command": command}
-    if not command:
-        payload["_runner"] = make_subagent_runner(title, objective)
-    return native_tools.longtask_start(tool_context(), payload)
-
-
-def execute_llm_tool(name: str, params: dict[str, Any], user_message: str = "") -> dict[str, Any]:  # DEPRECATED
-    try:
-        if name == "create_file":
-            result = create_file_tool(params)
-        elif name == "shell_exec":
-            result = shell_exec_tool({**params, "_user_message": user_message})
-        elif name in {"create_subagent", "spawn"}:
-            result = create_subagent_tool(params)
-        else:
-            result = nanobot_original_tool(name, params)
-        log_event("llm_tool_executed", tool=name, ok=bool(result.get("ok", True)))
-        return {"ok": True, "tool": name, "result": result}
-    except Exception as error:
-        log_event("llm_tool_failed", tool=name, error=str(error))
-        return {"ok": False, "tool": name, "error": str(error)}
-
-
-def fallback_tool_reply(tool_results: list[dict[str, Any]], user_message: str) -> str:
-    successful = [item for item in tool_results if item.get("ok")]
-    if not successful:
-        return ""
-    tools = {str(item.get("tool") or "") for item in successful}
-    if tools & {"create_subagent", "spawn"}:
-        return "Prontinho. Criei o subagente e ele ja esta trabalhando. Vou avisar quando o resultado estiver salvo."
-    file_paths = []
-    process_started = False
-    for item in successful:
-        result = item.get("result") if isinstance(item.get("result"), dict) else {}
-        if isinstance(result, dict) and result.get("path"):
-            file_paths.append(str(result["path"]))
-        if isinstance(result, dict) and result.get("pid"):
-            process_started = True
-    if file_paths and process_started:
-        return f"Prontinho. Criei o arquivo {Path(file_paths[-1]).name} e ja abri para voce."
-    if file_paths:
-        return f"Prontinho. Criei o arquivo {Path(file_paths[-1]).name}."
-    if "shell_exec" in tools:
-        return "Prontinho. Executei o comando solicitado."
-    return "Prontinho. Executei a tarefa solicitada."
 
 
 def fallback_blocked(detail: str, session_id: str | None = None) -> None:
@@ -2521,8 +2014,6 @@ def update_subagents(payload: dict[str, Any]) -> dict[str, Any]:
                 write_json(path, {'ids': sorted(ids)})
                 return {'ok': True}
             return nanobot_integration.control_subagent(action, official['id'], official['sessionKey'], str(payload.get('message') or ''))
-    if action == "start":
-        return native_tools.longtask_start(tool_context(), payload)
     if action == "cancel":
         return native_tools.longtask_cancel(tool_context(), str(payload.get("id") or ""))
     if action == "mark_notified":
@@ -2626,7 +2117,7 @@ def openapi_spec() -> dict[str, Any]:
 GET_ROUTES = {
     "/api/health", "/api/config", "/api/settings", "/api/voices", "/api/system", "/api/reminders",
     "/api/subagents", "/api/tasks", "/api/microphones", "/api/memory", "/api/history", "/api/logs",
-    "/api/tools", "/api/skills", "/api/channels", "/api/file/list", "/api/cron/list",
+    "/api/tools", "/api/skills", "/api/channels", "/api/cron/list",
     "/api/tools/list", "/api/nanobot/tools", "/openapi.json", "/docs",
 }
 POST_ROUTES = {
@@ -2634,14 +2125,7 @@ POST_ROUTES = {
     "/api/chat", "/api/speak", "/api/sound", "/api/listen", "/api/whisper/test", "/api/voice-chat",
     "/api/settings", "/api/provider/test", "/api/memory", "/api/history", "/api/history/export", "/api/reminders",
     "/api/subagents", "/api/tasks", "/api/tools", "/api/skills", "/api/channels", "/api/open-folder",
-    "/api/service/restart", "/api/run-python", "/api/file/list", "/api/file/read", "/api/file/write",
-    "/api/file/delete", "/api/file/move", "/api/file/metadata", "/api/shell/exec", "/api/web/search",
-    "/api/cron/create", "/api/cron/delete", "/api/cron/run", "/api/longtask/start",
-    "/api/longtask/status", "/api/longtask/cancel", "/api/memory/vector/upsert",
-    "/api/memory/vector/search", "/api/memory/vector/summary", "/api/channel/telegram",
-    "/api/channel/discord", "/api/channel/slack", "/api/channel/whatsapp", "/api/channel/email",
-    "/api/channel/msteams", "/api/channel/wecom", "/api/channel/feishu", "/api/tools/info",
-    "/api/nanobot/tool",
+    "/api/service/restart", "/api/cron/manage", "/api/tools/list",
 }
 ALL_ROUTES = sorted(GET_ROUTES | POST_ROUTES)
 
@@ -2797,14 +2281,6 @@ class BmoHandler(BaseHTTPRequestHandler):
                             info["category"] = "arquivo"
                         items.append(info)
                 self.send_json({"items": items, "path": str(ws)})
-            elif path == "/api/file/list":
-                original = nanobot_original_tool("list_dir", {
-                    "path": (query.get("path") or ["."])[0] or ".",
-                    "recursive": (query.get("recursive") or ["0"])[0] == "1",
-                })
-                compatible = native_tools.list_dir(tool_context(), (query.get("path") or [""])[0], (query.get("recursive") or ["0"])[0] == "1")
-                compatible["original"] = original
-                self.send_json(compatible)
             elif path == "/api/cron/list":
                 self.send_json(nanobot_original_tool("cron", {"action": "list"}))
             elif path == "/openapi.json":
@@ -2839,7 +2315,6 @@ class BmoHandler(BaseHTTPRequestHandler):
         started = time.perf_counter()
         try:
             payload = self.read_payload()
-            ctx = tool_context()
             if path == "/api/settings":
                 self.send_json(update_settings(payload))
             elif path == "/api/features":
@@ -2921,128 +2396,14 @@ class BmoHandler(BaseHTTPRequestHandler):
                     _chat_busy.clear()
             elif path == "/api/chat":
                 self.handle_chat(payload)
-            elif path == "/api/run-python":
-                filename = str(payload.get("filename") or "script.py")
-                if not filename.lower().endswith(".py"):
-                    self.send_json({"ok": False, "error": "filename precisa terminar com .py"}, status=400)
-                    return
-                if payload.get("code") is not None:
-                    native_tools.write_file(ctx, filename, str(payload.get("code") or ""), overwrite=True)
-                script_path = native_tools.resolve_workspace_path(ctx, filename, must_exist=True)
-                self.send_json(native_tools.shell_exec(ctx, [sys.executable, str(script_path)], timeout=30))
-            elif path == "/api/file/list":
-                original = nanobot_original_tool("list_dir", {
-                    "path": str(payload.get("path") or "."),
-                    "recursive": bool(payload.get("recursive")),
-                    "max_entries": int(payload.get("limit") or 500),
-                })
-                compatible = native_tools.list_dir(ctx, str(payload.get("path") or ""), bool(payload.get("recursive")), int(payload.get("limit") or 500))
-                compatible["original"] = original
-                self.send_json(compatible)
-            elif path == "/api/file/read":
-                original = nanobot_original_tool("read_file", {
-                    "path": str(payload.get("path") or ""),
-                    "offset": int(payload.get("offset") or 1),
-                    "limit": int(payload.get("limit") or 2000),
-                    "force": bool(payload.get("force")),
-                })
-                self.send_json({
-                    "ok": original.get("ok", False),
-                    "path": str(payload.get("path") or ""),
-                    "content": original.get("result"),
-                    "original": original,
-                })
-            elif path == "/api/file/write":
-                if payload.get("append"):
-                    result = native_tools.write_file(ctx, str(payload.get("path") or ""), str(payload.get("content") or ""), True, bool(payload.get("overwrite", True)))
-                    result["source"] = "bmo-compat-append"
-                    self.send_json(result)
-                else:
-                    original = nanobot_original_tool("write_file", {
-                        "path": str(payload.get("path") or ""),
-                        "content": str(payload.get("content") or ""),
-                    })
-                    self.send_json({
-                        "ok": original.get("ok", False),
-                        "path": str(payload.get("path") or ""),
-                        "result": original.get("result"),
-                        "original": original,
-                    })
-            elif path == "/api/file/delete":
-                self.send_json(native_tools.delete_path(ctx, str(payload.get("path") or ""), bool(payload.get("recursive"))))
-            elif path == "/api/file/move":
-                self.send_json(native_tools.move_path(ctx, str(payload.get("src") or ""), str(payload.get("dst") or ""), bool(payload.get("overwrite"))))
-            elif path == "/api/file/metadata":
-                self.send_json(native_tools.metadata(ctx, str(payload.get("path") or "")))
-            elif path == "/api/shell/exec":
-                exec_params: dict[str, Any] = {
-                    "command": str(payload.get("command") or ""),
-                    "timeout": int(payload.get("timeout") or 30),
-                }
-                if payload.get("cwd"):
-                    exec_params["working_dir"] = str(payload.get("cwd"))
-                original = nanobot_original_tool("exec", exec_params)
-                self.send_json({
-                    "ok": original.get("ok", False),
-                    "stdout": str(original.get("result") or ""),
-                    "stderr": "",
-                    "returncode": 0 if original.get("ok") else 1,
-                    "original": original,
-                })
-            elif path == "/api/web/search":
-                original = nanobot_original_tool("web_search", {
-                    "query": str(payload.get("query") or ""),
-                    "count": int(payload.get("limit") or 5),
-                })
-                self.send_json({"ok": original.get("ok", False), "resultsText": original.get("result"), "original": original})
-            elif path == "/api/cron/create":
-                cron_params: dict[str, Any] = {
-                    "action": "add",
-                    "name": str(payload.get("name") or payload.get("title") or "bmo-job"),
-                    "message": str(payload.get("message") or payload.get("command") or payload.get("text") or ""),
-                    "deliver": bool(payload.get("deliver", True)),
-                }
-                every_seconds = int(payload.get("every_seconds") or payload.get("everySeconds") or 0)
-                cron_expr = str(payload.get("cron_expr") or payload.get("cronExpr") or "")
-                at = str(payload.get("at") or "")
-                if every_seconds:
-                    cron_params["every_seconds"] = every_seconds
-                if cron_expr:
-                    cron_params["cron_expr"] = cron_expr
-                if at:
-                    cron_params["at"] = at
-                original = nanobot_original_tool("cron", cron_params)
-                self.send_json(original)
-            elif path == "/api/cron/delete":
-                self.send_json(nanobot_original_tool("cron", {"action": "remove", "job_id": str(payload.get("id") or payload.get("job_id") or "")}))
             elif path == "/api/cron/manage":
                 action = payload.get("action")
                 if action not in {"list", "add", "update", "remove", "enable", "disable", "history"}:
                     raise ValueError("Acao de agendamento invalida.")
                 params = {key: value for key, value in payload.items() if key != "sessionId"}
                 self.send_json(nanobot_original_tool("cron", params))
-            elif path == "/api/cron/run":
-                self.send_json(native_tools.cron_run(ctx, str(payload.get("id") or "")))
-            elif path == "/api/longtask/start":
-                self.send_json(native_tools.longtask_start(ctx, payload))
-            elif path == "/api/longtask/status":
-                self.send_json(native_tools.longtask_status(ctx, str(payload.get("id") or "") or None))
-            elif path == "/api/longtask/cancel":
-                self.send_json(native_tools.longtask_cancel(ctx, str(payload.get("id") or "")))
-            elif path == "/api/memory/vector/upsert":
-                self.send_json(native_tools.vector_upsert(ctx, [str(item) for item in payload.get("chunks") or []], payload.get("metadata") if isinstance(payload.get("metadata"), dict) else None))
-            elif path == "/api/memory/vector/search":
-                self.send_json(native_tools.vector_search(ctx, str(payload.get("query") or ""), int(payload.get("top_k") or payload.get("topK") or 5)))
-            elif path == "/api/memory/vector/summary":
-                self.send_json(native_tools.vector_summary(ctx, int(payload.get("limit") or 12)))
-            elif path.startswith("/api/channel/"):
-                self.send_json(native_tools.send_channel(ctx, path.rsplit("/", 1)[-1], payload))
-            elif path == "/api/tools/info":
-                self.send_json(nanobot_original_info(str(payload.get("name") or "")))
             elif path in {"/api/tools", "/api/tools/list"}:
                 self.send_json(tools_status())
-            elif path == "/api/nanobot/tool":
-                self.send_json(nanobot_original_tool(str(payload.get("name") or ""), payload.get("params") if isinstance(payload.get("params"), dict) else {}))
             elif path == "/api/channels":
                 if payload.get('action') == 'test':
                     item = next((row for row in channels_status()['channels'] if row['id'] == payload.get('id')), None)
@@ -3190,15 +2551,6 @@ class BmoHandler(BaseHTTPRequestHandler):
         log_event("http_log", client=self.address_string(), message=format % args)
 
 
-def cron_loop() -> None:
-    while True:
-        try:
-            native_tools.cron_tick(tool_context())
-        except Exception as error:
-            log_event("cron_error", error=str(error))
-        time.sleep(15)
-
-
 def main() -> None:
     global _chat_socket
     ensure_runtime_config()
@@ -3231,7 +2583,6 @@ def main() -> None:
             log_event("longtasks_marked_notified_on_start", marked=result.get("marked"))
     except Exception as error:
         log_event("longtasks_startup_notify_migration_failed", error=str(error))
-    threading.Thread(target=cron_loop, name="BMO Cron", daemon=True).start()
     threading.Thread(target=reminder_loop, name="BMO Reminders", daemon=True).start()
     threading.Thread(target=wakeword_loop, name="BMO Wake Word", daemon=True).start()
     # O cerebro usa o lembrete do BMO como ferramenta (fala e mostra na tela).

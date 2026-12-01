@@ -91,5 +91,26 @@ class ChatHasNoKeywordShortcuts(unittest.TestCase):
         self.assertFalse((bmo_backend.DESKTOP_DIR / "jogo_da_velha.py").exists())
 
 
+class BackDoorsAreClosed(unittest.TestCase):
+    CLOSED = ["/api/run-python", "/api/file/read", "/api/file/write", "/api/file/delete", "/api/file/move",
+              "/api/shell/exec", "/api/longtask/start", "/api/nanobot/tool", "/api/channel/telegram",
+              "/api/cron/run", "/api/memory/vector/upsert"]
+
+    def test_routes_are_not_registered(self):
+        for route in self.CLOSED:
+            self.assertNotIn(route, bmo_backend.ALL_ROUTES, route)
+
+    def test_legacy_shell_runners_are_gone(self):
+        from backend import tools
+        for name in ("shell_exec", "cron_tick", "longtask_start", "write_file", "delete_path"):
+            self.assertFalse(hasattr(tools, name), name)
+        self.assertFalse(hasattr(bmo_backend, "cron_loop"))
+
+    def test_subagent_start_cannot_run_commands(self):
+        with patch.object(bmo_backend.nanobot_integration, "is_runtime_ready", return_value=False):
+            result = bmo_backend.update_subagents({"action": "start", "command": "calc.exe"})
+        self.assertNotIn("task", result)
+
+
 if __name__ == "__main__":
     unittest.main()
