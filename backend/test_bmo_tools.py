@@ -122,5 +122,17 @@ class ScreenAndBackendAgree(unittest.TestCase):
         self.assertEqual(missing, [])
 
 
+class NanobotParity(unittest.TestCase):
+    def test_every_original_skill_and_channel_is_offered(self):
+        import nanobot
+        base = Path(nanobot.__file__).parent
+        skills = {d.name for d in (base / "skills").iterdir() if d.is_dir() and (d / "SKILL.md").exists()}
+        listed = {s.get("id") or s.get("name") for s in bmo_backend.list_skills().get("skills", [])}
+        self.assertEqual(sorted(skills - listed), [])
+        channels = {d.name for d in (base / "channels").iterdir() if d.is_dir() and not d.name.startswith("_") and d.name != "tests"}
+        shown = {c["id"] for c in bmo_backend.channels_status().get("channels", [])}
+        self.assertEqual(sorted(channels - shown), [])
+
+
 if __name__ == "__main__":
     unittest.main()
